@@ -20,6 +20,14 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
+			<string>com.shibuya.worm</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>worm</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
 			<string>com.shibuya.worm.spotify</string>
 			<key>CFBundleURLSchemes</key>
 			<array>

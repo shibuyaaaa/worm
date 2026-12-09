@@ -5,6 +5,7 @@ import SwiftUI
 struct RootView: View {
     @State private var showSplash = true
     @State private var showedOnboardingThisSession = false
+    @State private var dailyDigNotificationRoute = DailyDigNotificationRoute.shared
     @AppStorage("worm.hasCompletedOnboarding") private var hasCompletedOnboarding = false
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
 
@@ -21,7 +22,8 @@ struct RootView: View {
                             // cannot hide the scene's opening layers.
                             WormHomeView(
                                 buildsForestOnEntry: true,
-                                forestBuildDelay: showedOnboardingThisSession ? 0.65 : 0
+                                forestBuildDelay: showedOnboardingThisSession ? 0.65 : 0,
+                                dailyDigOpenRequestID: dailyDigNotificationRoute.requestID
                             )
                                 .transition(.opacity)
                         } else {

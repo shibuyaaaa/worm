@@ -24,13 +24,13 @@ struct ProfileChatView: View {
                 Button {
                     send()
                 } label: {
-                    Label(profile.isAnswering ? "Thinking" : "Ask Brain", systemImage: "paperplane")
+                    Label(profile.isAnswering ? "Thinking" : "Run debugger", systemImage: "paperplane")
                 }
                 .disabled(profile.isAnswering || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } header: {
                 Text("Ask")
             } footer: {
-                Text("Debug surface. Answers use compact brain slices and local novelty checks, not raw node snapshots.")
+                Text("Diagnostic only. This local query explorer does not create the daily recommendations. Those come from the server's traceable daily dig and are persisted separately.")
             }
 
             if profile.isAnswering {
@@ -73,7 +73,7 @@ struct ProfileChatView: View {
                 }
             }
         }
-        .navigationTitle("Brain Chat")
+        .navigationTitle("Brain Debugger")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !profile.chatHistory.isEmpty {

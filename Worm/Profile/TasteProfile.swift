@@ -143,7 +143,10 @@ final class TasteProfile {
         }
     }
 
-    /// Ask the brain a direct question. Music recommendation pulls dig first:
+    /// Run a direct, on-device diagnostic query. This is the Brain Debugger,
+    /// not the production daily-recommendation source; daily picks come from the
+    /// server dig and must carry persisted editorial provenance. Music queries
+    /// here still pull a local dig first:
     /// seeds -> trails -> catalog searches -> a novelty-filtered pool of real
     /// tracks the model ranks. Candidates are still walked through the local
     /// novelty filter, and pool picks are verified by construction; anything

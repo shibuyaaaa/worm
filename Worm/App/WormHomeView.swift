@@ -116,9 +116,9 @@ struct WormHomeView: View {
     @State private var heartedSongKeys: Set<String> = []
     @State private var previewPlayer: AVPlayer?
     @State private var playingSongKey: String?
-    @State private var selectedEditorialSongKey: String?
     /// The quiet explanation sheet available while the worm is out digging.
     @State private var diggingInfoVisible = false
+    @State private var waitingHeaderHasUnderlap = false
     /// Kept separate from the sheet so the system confirmation can be presented
     /// above it without losing the glass context underneath.
     @State private var stopDiggingConfirmationVisible = false
@@ -127,10 +127,12 @@ struct WormHomeView: View {
     @State private var digInitializationVisible = false
     @State private var digInitializationTask: Task<Void, Never>?
     @State private var debugRevealInFlight = false
+    /// Last daily-dig notification request handled by this Home instance.
+    @State private var handledDailyDigOpenRequestID = 0
 
     private enum MorselPhase { case offscreen, hovering, fed, gone }
     private enum NamingStep { case intro, entry }
-    private enum DeliveryFlowStep { case picker, notify, done, waiting, arrived }
+    private enum DeliveryFlowStep { case picker, notify, done, resolving, waiting, arrived }
 
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
     private let ink = Color.black
@@ -146,6 +148,13 @@ struct WormHomeView: View {
     /// Preview-only entry state. This keeps the dedicated canvas on the actual
     /// Home composition without depending on persistent setup data.
     private let previewsDiggingState: Bool
+    /// Fixed recommendations for the completion-screen canvas. Keeping these
+    /// separate from the persisted dig avoids a preview ever reading or mutating
+    /// a developer's real daily batch.
+    private let previewArrivalSongs: [FoundSong]?
+    /// Changes whenever the app was opened from the daily "songs ready" notice.
+    /// This is passed through RootView so it survives the splash on a cold launch.
+    private let dailyDigOpenRequestID: Int
     /// The Profile FTUE replay owns separate delivery preferences and must not
     /// alter the real user's notification schedule or backend cycle.
     private let isDeliveryTimeDemo: Bool
@@ -157,11 +166,15 @@ struct WormHomeView: View {
         deliveryMinuteKey: String = NodeProgression.deliveryMinuteKey,
         buildsForestOnEntry: Bool = false,
         forestBuildDelay: Double = 0,
-        previewsDiggingState: Bool = false
+        previewsDiggingState: Bool = false,
+        previewArrivalSongs: [FoundSong]? = nil,
+        dailyDigOpenRequestID: Int = 0
     ) {
         self.buildsForestOnEntry = buildsForestOnEntry
         self.forestBuildDelay = forestBuildDelay
         self.previewsDiggingState = previewsDiggingState
+        self.previewArrivalSongs = previewArrivalSongs
+        self.dailyDigOpenRequestID = dailyDigOpenRequestID
         self.isDeliveryTimeDemo = deliveryTimeChosenKey != NodeProgression.hasChosenDeliveryTimeKey
         _wormName = AppStorage(wrappedValue: "", wormNameKey)
         _hasChosenDeliveryTime = AppStorage(wrappedValue: false, deliveryTimeChosenKey)
@@ -169,15 +182,27 @@ struct WormHomeView: View {
         _deliveryMinute = AppStorage(wrappedValue: 0, deliveryMinuteKey)
         _forestBuildProgress = State(initialValue: buildsForestOnEntry ? 0 : 1)
         _homeControlsVisible = State(initialValue: !buildsForestOnEntry)
+        _revealedSongKeys = State(initialValue: Set(
+            previewArrivalSongs?.map { "\($0.title)|\($0.artist)" } ?? []
+        ))
         let name = UserDefaults.standard.string(forKey: wormNameKey) ?? ""
         let hasNamedWorm = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasChosenDelivery = UserDefaults.standard.bool(forKey: deliveryTimeChosenKey)
+        let restoredDigCycle = DigCycleCoordinator()
+        _digCycle = State(initialValue: restoredDigCycle)
         // Resolve an already-running dig before `body` first evaluates. Waiting
         // until `onAppear` lets the home worm and its tag render for one frame.
         _deliveryFlow = State(initialValue:
-            previewsDiggingState || (!DevFlags.dailyFoodJourneyEnabled && hasNamedWorm && hasChosenDelivery)
+            previewArrivalSongs != nil
+                ? .arrived
+                : previewsDiggingState
                 ? .waiting
-                : nil
+                : (!DevFlags.dailyFoodJourneyEnabled && hasNamedWorm && hasChosenDelivery
+                    ? (restoredDigCycle.hasReadyReveal(
+                        deliveryHour: UserDefaults.standard.integer(forKey: deliveryHourKey),
+                        deliveryMinute: UserDefaults.standard.integer(forKey: deliveryMinuteKey)
+                    ) ? .arrived : .resolving)
+                    : nil)
         )
     }
 
@@ -221,29 +246,20 @@ struct WormHomeView: View {
                     .zIndex((expandedEntry != nil || baseCompleteVisible || isDeliveryFlowActive) ? 4 : 0)
                     // On the waiting screen the worm is away digging — he's gone,
                     // the log terminal takes the screen.
-                    .opacity(isWaiting ? 0 : 1)
-                    .allowsHitTesting(!isWaiting)
-                    .animation(.easeInOut(duration: 0.5), value: isWaiting)
+                    .opacity(showsDiggingSurface ? 0 : 1)
+                    .allowsHitTesting(!showsDiggingSurface)
+                    .animation(.easeInOut(duration: 0.5), value: showsDiggingSurface)
 
                     // The living digging log — the waiting-screen background.
-                    if isWaiting {
+                    if showsDiggingSurface {
                         DiggingLogView(
                             deliveryHour: deliveryHour,
                             deliveryMinute: deliveryMinute,
-                            previewFast: previewsDiggingState
+                            previewFast: previewsDiggingState,
+                            onHeaderUnderlapChange: { waitingHeaderHasUnderlap = $0 }
                         )
                             .transition(.opacity)
                             .zIndex(2)
-
-                        DiggingWanderer(
-                            size: earnedSize,
-                            color: wormColor,
-                            eyeColor: wormEyeColor,
-                            wiggles: wormWiggles,
-                            onTap: reactToWormTap
-                        )
-                        .ignoresSafeArea()
-                        .zIndex(8)
 
                     }
 
@@ -254,7 +270,7 @@ struct WormHomeView: View {
 
                     if nameTagVisible,
                        let displayName = wormDisplayName,
-                       !isWaiting,
+                       !showsDiggingSurface,
                        !isNamingFlowActive,
                        !namingHandoffVisible {
                         HomeWormNameTag(
@@ -539,9 +555,22 @@ struct WormHomeView: View {
                     // Dig complete — the worm's home with what he found.
                     if deliveryFlow == .arrived {
                         arrivalReveal
-                            .frame(maxWidth: 360)
-                            .position(x: W / 2, y: H * 0.37)
+                            .frame(maxWidth: 520, maxHeight: .infinity)
+                            .padding(.top, 44)
                             .zIndex(5)
+
+                        LinearGradient(colors: [paper, paper.opacity(0.94), .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 78)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .allowsHitTesting(false)
+                            .zIndex(5.5)
+
+                        LinearGradient(colors: [.clear, paper.opacity(0.93), paper], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 166)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .ignoresSafeArea(edges: .bottom)
+                            .allowsHitTesting(false)
+                            .zIndex(5.5)
 
                         filledCTA("see you tomorrow") { continueAfterArrival() }
                             .frame(maxWidth: 300)
@@ -592,9 +621,8 @@ struct WormHomeView: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .overlay(alignment: .top) {
-            if isWaiting, homeControlsVisible, !diggingInfoVisible, !digInitializationVisible {
+            if showsDiggingSurface, !diggingInfoVisible, !digInitializationVisible {
                 waitingHeader
-                    .offset(y: 42)
                     .transition(.opacity)
             } else if DevFlags.dailyFoodJourneyEnabled,
                !isNamingFlowActive, !namingHandoffVisible, homeControlsVisible {
@@ -628,24 +656,23 @@ struct WormHomeView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if isWaiting, homeControlsVisible, !diggingInfoVisible {
+            if showsDiggingSurface, !diggingInfoVisible {
                 Button {
                     Haptics.impact(.light)
                     withAnimation(.easeInOut(duration: 0.25)) {
                         diggingInfoVisible = true
                     }
                 } label: {
-                    Image(systemName: "info")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.72))
-                        .frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.48), lineWidth: 0.8))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.88))
+                        .frame(width: 32, height: 32)
+                        .background(ink.opacity(0.10), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("About digging")
-                .padding(.leading, 18)
-                .padding(.top, 14)
+                .padding(.leading, 19)
+                .padding(.top, 9)
                 .transition(.opacity)
                 .zIndex(12)
             }
@@ -680,7 +707,7 @@ struct WormHomeView: View {
             }
         }
         .overlay {
-            if isWaiting, diggingInfoVisible {
+            if showsDiggingSurface, diggingInfoVisible {
                 diggingInfoOverlay
                     .transition(.opacity)
             }
@@ -695,6 +722,8 @@ struct WormHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification), perform: updateKeyboardHeight)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification), perform: updateKeyboardHeight)
         .onAppear(perform: beginHomePresentation)
+        .onAppear(perform: handleDailyDigNotificationIfNeeded)
+        .onAppear(perform: resolveDailyCycleOnEntryIfNeeded)
         .onDisappear {
             forestBuildTask?.cancel()
             forestBuildTask = nil
@@ -709,6 +738,9 @@ struct WormHomeView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .wormForceReveal)) { _ in
             forceRevealTodayNow()
+        }
+        .onChange(of: dailyDigOpenRequestID) { _, _ in
+            handleDailyDigNotificationIfNeeded()
         }
         // On entering the waiting screen: pin the cycle start + deadline, restore any
         // finished dig, and kick the real recommendation query off in the background
@@ -866,24 +898,38 @@ struct WormHomeView: View {
 
     // MARK: - Delivery flow UI
 
-    /// The waiting-screen top header: "i'll be back in Hh:Mm", counting down to the
-    /// next daily visit. The status label gently breathes so it reads as active.
+    /// Fixed above the scrolling research threads, matching the waiting screen's
+    /// single-line status treatment.
     private var waitingHeader: some View {
-        TimelineView(.animation) { context in
-            let phase = (sin(context.date.timeIntervalSinceReferenceDate * .pi / 1.8) + 1) / 2
-            VStack(spacing: 1) {
-                Text("Digging")
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.65 + 0.20 * phase))
-                Text(timeUntilDeliveryString)
-                    .font(.system(size: 32, weight: .bold, design: .serif))
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 64)
+
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("Digging: \(diggingCountdownString(at: context.date))")
+                    .font(.system(size: 20, weight: .regular, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(ink)
+                    .lineLimit(1)
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(ink.opacity(waitingHeaderHasUnderlap ? 0.12 : 0))
+                    .frame(height: 0.7)
+                    .animation(.easeInOut(duration: 0.18), value: waitingHeaderHasUnderlap)
+            }
         }
+        .frame(maxWidth: .infinity)
+        .background(paper)
+        .offset(y: -64)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Digging, \(timeUntilDeliveryString) remaining")
+    }
+
+    private func diggingCountdownString(at date: Date) -> String {
+        let total = Int(digCycle.remaining(at: date).rounded())
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 
     /// The waiting screen's lightweight explanation, deliberately using the same
@@ -965,12 +1011,12 @@ struct WormHomeView: View {
             paper.ignoresSafeArea()
 
             VStack(spacing: 12) {
-                Text("INITIALIZING \(wormDisplayName?.uppercased() ?? "WORM")")
+                Text(isResolvingDailyCycle ? "CHECKING FOR SONGS" : "INITIALIZING \(wormDisplayName?.uppercased() ?? "WORM")")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .tracking(1.1)
                     .foregroundStyle(ink)
 
-                Text("starting today's dig")
+                Text(isResolvingDailyCycle ? "looking for your latest batch" : "starting today's dig")
                     .font(.system(size: 16, weight: .medium, design: .rounded))
                     .foregroundStyle(ink.opacity(0.55))
             }
@@ -978,7 +1024,9 @@ struct WormHomeView: View {
             .padding(.horizontal, 32)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Initializing \(wormDisplayName ?? "worm"), starting today's dig")
+        .accessibilityLabel(isResolvingDailyCycle
+            ? "Checking for your latest songs"
+            : "Initializing \(wormDisplayName ?? "worm"), starting today's dig")
     }
 
     private func dismissDiggingInfo() {
@@ -1105,14 +1153,35 @@ struct WormHomeView: View {
     private func beginHomePresentation() {
         forestBuildTask?.cancel()
 
-        // The dig is already in progress: the log owns the first visible frame.
-        // Do not begin the forest/worm entrance behind it, even transiently.
-        if isWaiting {
+        // A ready batch is a distinct home state, not a variation of digging.
+        // This branch is especially important on a cold launch from the daily
+        // notification: skip rebuilding the waiting surface behind the review.
+        if deliveryFlow == .arrived {
             forestBuildProgress = 1
             homeControlsVisible = true
             entranceStart = nil
             nameTagVisible = false
-            beginDigCycle()
+            startArrivalReveal()
+            // A local batch lets us render without a network wait, but it is not
+            // authoritative after the user has been away. Reconcile immediately
+            // so an older unacknowledged drop is replaced by the latest ready one.
+            syncFromBackend()
+            return
+        }
+
+        // The dig is already in progress: the log owns the first visible frame.
+        // Do not begin the forest/worm entrance behind it, even transiently.
+        if showsDiggingSurface {
+            forestBuildProgress = 1
+            homeControlsVisible = true
+            entranceStart = nil
+            nameTagVisible = false
+            if isWaiting {
+                beginDigCycle()
+            } else {
+                if digStartRaw == 0 { digStartRaw = Date().timeIntervalSinceReferenceDate }
+                digCycle.beginWaiting(input: digCycleInput, testDeadline: deliveryTestDeadlineRaw)
+            }
             return
         }
 
@@ -1420,6 +1489,10 @@ struct WormHomeView: View {
     /// The base state: worm home, waiting for the next daily visit.
     private var isWaiting: Bool { deliveryFlow == .waiting }
 
+    private var isResolvingDailyCycle: Bool { deliveryFlow == .resolving }
+
+    private var showsDiggingSurface: Bool { isWaiting || isResolvingDailyCycle }
+
     private var pickerHour24: Int {
         let base = pickerHour12 % 12
         return pickerIsPM ? base + 12 : base
@@ -1496,7 +1569,6 @@ struct WormHomeView: View {
             syncFromBackend()
             return
         }
-        digCycle.markRevealed()
         Haptics.success()
         withAnimation(.easeInOut(duration: 0.7)) { deliveryFlow = .arrived }
     }
@@ -1508,6 +1580,10 @@ struct WormHomeView: View {
         Haptics.impact(.medium)
         deliveryTestDeadlineRaw = 0
         digStartRaw = 0
+        // This is the semantic completion point for a batch. Until this CTA,
+        // its cached recommendations remain a pending review and notification
+        // taps must reopen them rather than begin another dig.
+        digCycle.markRevealed()
         digCycle.reset(input: digCycleInput, testDeadline: 0)
         ensureDailyDigScheduled()
         beginDigInitialization()
@@ -1535,14 +1611,18 @@ struct WormHomeView: View {
     /// An unfinished/failed dig stays in the waiting state instead of presenting
     /// local demo titles as if they were persisted recommendations.
     private var foundSongs: [FoundSong] {
-        Array(digCycle.recommendations.prefix(3))
+        Array((previewArrivalSongs ?? digCycle.recommendations).prefix(3))
     }
 
     /// The exact album cover for a pick, or a music-note placeholder when none was
     /// resolved (never a mismatched image).
     @ViewBuilder
     private func songArtwork(_ song: FoundSong) -> some View {
-        if let s = song.artwork, let url = URL(string: s) {
+        if let artwork = song.artwork, artwork.hasPrefix("asset://") {
+            Image(String(artwork.dropFirst("asset://".count)))
+                .resizable()
+                .scaledToFill()
+        } else if let s = song.artwork, let url = URL(string: s) {
             AsyncImage(url: url) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -1567,159 +1647,103 @@ struct WormHomeView: View {
     // MARK: - Arrival reveal
 
     private var arrivalReveal: some View {
-        VStack(spacing: 18) {
-            VStack(spacing: 4) {
-                Text("\(wormDisplayName ?? "he")'s back")
-                    .font(.system(size: 32, weight: .bold, design: .serif))
-                    .foregroundStyle(ink)
-                Text("dug you up three songs")
-                    .font(.system(size: 16, weight: .medium, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.56))
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                ForEach(foundSongs, id: \.self) { song in
-                    arrivalSongCard(song)
-                }
-            }
-
-            if let song = selectedEditorialSong {
-                arrivalEditorial(song)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-        }
-        .padding(.horizontal, 14)
-    }
-
-    private func arrivalSongCard(_ song: FoundSong) -> some View {
-        let key = songKey(song)
-        let isVisible = revealedSongKeys.contains(key)
-        let isPlaying = playingSongKey == key
-        let isHearted = heartedSongKeys.contains(key)
-        let canPreview = song.previewURL.flatMap(URL.init(string:)) != nil
-
-        return VStack(alignment: .leading, spacing: 7) {
-            ZStack {
-                songArtwork(song)
-                    .frame(width: 102, height: 102)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ink.opacity(0.12), lineWidth: 1))
-
-                Button { togglePreview(for: song) } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 40, height: 40)
-                        .background(ink, in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canPreview)
-                .opacity(canPreview ? 1 : 0.32)
-                .accessibilityLabel(isPlaying ? "Pause preview" : "Play preview")
-
-                Button {
-                    Haptics.impact(.light)
-                    if isHearted { heartedSongKeys.remove(key) }
-                    else { heartedSongKeys.insert(key) }
-                } label: {
-                    Image(systemName: isHearted ? "heart.fill" : "heart")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isHearted ? Color.red : ink)
-                        .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(0.94), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: 39, y: -39)
-                .accessibilityLabel(isHearted ? "Remove heart" : "Heart song")
-            }
-
-            Text(song.title)
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundStyle(ink)
-                .lineLimit(2)
-                .frame(height: 34, alignment: .topLeading)
-            Text(song.artist)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundStyle(ink.opacity(0.55))
-                .lineLimit(1)
-            Button { openInSpotify(song) } label: {
-                Text("view in Spotify")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.62))
-                    .underline()
-            }
-            .buttonStyle(.plain)
-
-            if song.why != nil || song.editorial != nil {
-                Button {
-                    Haptics.impact(.light)
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        selectedEditorialSongKey = key
-                    }
-                } label: {
-                    Text(selectedEditorialSongKey == key ? "why this ↓" : "why this")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ink.opacity(selectedEditorialSongKey == key ? 0.9 : 0.5))
-                        .underline()
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .frame(width: 102, alignment: .leading)
-        .opacity(isVisible ? 1 : 0)
-        .scaleEffect(isVisible ? 1 : 0.72, anchor: .bottom)
-        .offset(y: isVisible ? 0 : 24)
+        DoneDiggingRevealView(
+            songs: foundSongs,
+            revealedSongKeys: revealedSongKeys,
+            playingSongKey: playingSongKey,
+            ink: ink,
+            onTogglePreview: togglePreview,
+            onOpenInSpotify: openInSpotify
+        )
     }
 
     private func songKey(_ song: FoundSong) -> String { "\(song.title)|\(song.artist)" }
 
-    private var selectedEditorialSong: FoundSong? {
-        guard let selectedEditorialSongKey else { return foundSongs.first }
-        return foundSongs.first { songKey($0) == selectedEditorialSongKey } ?? foundSongs.first
+    private func editorialSong(_ song: FoundSong, rank: Int) -> some View {
+        let key = songKey(song)
+        let isPlaying = playingSongKey == key
+        let isHearted = heartedSongKeys.contains(key)
+        let canPreview = song.previewURL.flatMap(URL.init(string:)) != nil
+        let coverSize: CGFloat = rank == 1 ? 174 : 104
+
+        return VStack(alignment: .leading, spacing: rank == 1 ? 16 : 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack {
+                    songArtwork(song)
+                        .frame(width: coverSize, height: coverSize)
+                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(ink.opacity(0.12), lineWidth: 1))
+                    Button { togglePreview(for: song) } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: rank == 1 ? 21 : 16, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: rank == 1 ? 54 : 40, height: rank == 1 ? 54 : 40)
+                            .background(ink, in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canPreview)
+                    .opacity(canPreview ? 1 : 0.32)
+                    .accessibilityLabel(isPlaying ? "Pause preview" : "Play preview")
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(song.title)
+                        .font(.system(size: 23, weight: .bold, design: .serif))
+                        .foregroundStyle(ink)
+                        .lineLimit(3)
+                    Text(song.artist)
+                        .font(.system(size: 20, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.58))
+                        .lineLimit(2)
+                    Button { openInSpotify(song) } label: {
+                        Text("open in Spotify")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.64))
+                            .underline()
+                    }
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+
+            editorialTrace(for: song)
+        }
     }
 
     @ViewBuilder
-    private func arrivalEditorial(_ song: FoundSong) -> some View {
+    private func editorialTrace(for song: FoundSong) -> some View {
         if let editorial = song.editorial {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("THE JOURNEY")
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.4))
-                    Spacer()
-                    Text(editorial.journeyTitle.uppercased())
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.72))
-                }
+            VStack(alignment: .leading, spacing: 9) {
                 Text(editorial.routeSummary)
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.66))
-                    .lineLimit(2)
-                if let query = editorial.scoutQuery, !query.isEmpty {
-                    Text("SCOUTED  \(query)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ink.opacity(0.44))
-                        .lineLimit(1)
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.68))
+                if editorial.scoutReason != editorial.routeSummary {
+                    Text(editorial.scoutReason)
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.56))
                 }
-                if let why = song.why, !why.isEmpty {
-                    Text(why)
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.88))
-                        .lineLimit(3)
+                if !editorial.evidence.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(editorial.evidence.prefix(3).enumerated()), id: \.offset) { _, receipt in
+                            Text("• \(receipt)")
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.opacity(0.54))
+                        }
+                    }
+                    .padding(.top, 2)
                 }
             }
-            .padding(12)
+            .padding(15)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ink.opacity(0.1), lineWidth: 1))
         } else if let why = song.why, !why.isEmpty {
             Text(why)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .font(.system(size: 15, weight: .semibold, design: .serif))
                 .foregroundStyle(ink.opacity(0.82))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(15)
+                .background(ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 
@@ -1727,9 +1751,12 @@ struct WormHomeView: View {
         previewPlayer?.pause()
         previewPlayer = nil
         playingSongKey = nil
+        if let previewArrivalSongs {
+            revealedSongKeys = Set(previewArrivalSongs.map(songKey))
+            return
+        }
         revealedSongKeys = []
         let songs = foundSongs
-        selectedEditorialSongKey = songs.first.map(songKey)
         Task {
             for (index, song) in songs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(index == 0 ? 120 : 260))
@@ -1784,12 +1811,52 @@ struct WormHomeView: View {
     }
 
     private func syncFromBackend() {
-        guard !isDeliveryTimeDemo, !DevFlags.dailyFoodJourneyEnabled, hasChosenDeliveryTime else { return }
+        guard previewArrivalSongs == nil,
+              !isDeliveryTimeDemo,
+              !DevFlags.dailyFoodJourneyEnabled,
+              hasChosenDeliveryTime else { return }
         let input = digCycleInput
         let testDeadline = deliveryTestDeadlineRaw
         Task {
-            if await digCycle.sync(input: input, testDeadline: testDeadline), deliveryFlow == .waiting {
+            let newlyDue = await digCycle.sync(input: input, testDeadline: testDeadline)
+            if newlyDue, deliveryFlow == .waiting {
                 arriveHome()
+            } else if deliveryFlow == .arrived,
+                      digCycle.hasReadyReveal(
+                        deliveryHour: deliveryHour,
+                        deliveryMinute: deliveryMinute,
+                        testDeadline: testDeadline
+                      ) {
+                // A returning user can have an older cached review while the
+                // backend holds a newer completed cycle. Replay with the newly
+                // synchronized batch rather than leaving the stale cards up.
+                startArrivalReveal()
+            }
+        }
+    }
+
+    /// Startup is a reconciliation step, not an assumption that the worm is
+    /// digging. If no locally due batch exists, ask the server before choosing
+    /// between the review and the next dig. This also makes a return after days
+    /// away land on the latest completed batch.
+    private func resolveDailyCycleOnEntryIfNeeded() {
+        guard deliveryFlow == .resolving,
+              !isDeliveryTimeDemo,
+              !DevFlags.dailyFoodJourneyEnabled,
+              hasChosenDeliveryTime else { return }
+        let input = digCycleInput
+        let testDeadline = deliveryTestDeadlineRaw
+        Task {
+            _ = await digCycle.sync(input: input, testDeadline: testDeadline)
+            if digCycle.hasReadyReveal(
+                deliveryHour: deliveryHour,
+                deliveryMinute: deliveryMinute,
+                testDeadline: testDeadline
+            ) {
+                Haptics.success()
+                withAnimation(.easeInOut(duration: 0.5)) { deliveryFlow = .arrived }
+            } else {
+                withAnimation(.easeInOut(duration: 0.35)) { deliveryFlow = .waiting }
             }
         }
     }
@@ -1816,6 +1883,29 @@ struct WormHomeView: View {
                 Haptics.success()
                 withAnimation(.easeInOut(duration: 0.6)) { deliveryFlow = .arrived }
             }
+        }
+    }
+
+    /// Opens the already-finished batch promised by the daily notification.
+    /// The cache handles the no-network path; the fetch is only a recovery for a
+    /// notification tap that arrives before this device has synchronized it.
+    private func handleDailyDigNotificationIfNeeded() {
+        guard dailyDigOpenRequestID > handledDailyDigOpenRequestID else { return }
+        handledDailyDigOpenRequestID = dailyDigOpenRequestID
+        guard !isDeliveryTimeDemo,
+              !DevFlags.dailyFoodJourneyEnabled,
+              hasChosenDeliveryTime else { return }
+
+        if digCycle.hasReadyReveal(
+            deliveryHour: deliveryHour,
+            deliveryMinute: deliveryMinute,
+            testDeadline: deliveryTestDeadlineRaw
+        ) {
+            Haptics.success()
+            withAnimation(.easeInOut(duration: 0.5)) { deliveryFlow = .arrived }
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) { deliveryFlow = .resolving }
+            resolveDailyCycleOnEntryIfNeeded()
         }
     }
 
@@ -3642,6 +3732,158 @@ private extension AnyTransition {
     }
 }
 
+/// The finished-song surface has no dependency on Home's onboarding, API, or
+/// persisted state. Keeping it independent makes the editor canvas reliable
+/// while ensuring the live screen and its preview share the exact same layout.
+private struct DoneDiggingRevealView: View {
+    let songs: [FoundSong]
+    let revealedSongKeys: Set<String>
+    let playingSongKey: String?
+    let ink: Color
+    let onTogglePreview: (FoundSong) -> Void
+    let onOpenInSpotify: (FoundSong) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Done digging!")
+                        .font(.system(size: 32, weight: .bold, design: .serif))
+                        .foregroundStyle(ink)
+                    Text("Three songs from a trail through your taste.")
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.55))
+                }
+
+                ForEach(Array(songs.enumerated()), id: \.element) { item in
+                    song(item.element, rank: item.offset + 1)
+                        .opacity(revealedSongKeys.contains(key(for: item.element)) ? 1 : 0)
+                        .offset(y: revealedSongKeys.contains(key(for: item.element)) ? 0 : 18)
+                        .scaleEffect(revealedSongKeys.contains(key(for: item.element)) ? 1 : 0.98, anchor: .top)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 2)
+            .padding(.bottom, 132)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func key(for song: FoundSong) -> String { "\(song.title)|\(song.artist)" }
+
+    private func song(_ song: FoundSong, rank: Int) -> some View {
+        let isPlaying = playingSongKey == key(for: song)
+        let canPreview = song.previewURL.flatMap(URL.init(string:)) != nil
+        let coverSize: CGFloat = rank == 1 ? 174 : 104
+
+        return VStack(alignment: .leading, spacing: rank == 1 ? 12 : 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    artwork(song)
+                        .frame(width: coverSize, height: coverSize)
+                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(ink.opacity(0.12), lineWidth: 1))
+                    Button { onTogglePreview(song) } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: rank == 1 ? 21 : 16, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: rank == 1 ? 54 : 40, height: rank == 1 ? 54 : 40)
+                            .background(ink, in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canPreview)
+                    .opacity(canPreview ? 1 : 0.32)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(song.title)
+                            .font(.system(size: rank == 1 ? 23 : 18, weight: .bold, design: .serif))
+                            .foregroundStyle(ink)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { onOpenInSpotify(song) } label: {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(ink.opacity(0.68))
+                                .frame(width: 28, height: 28)
+                                .background(ink.opacity(0.055), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open in Spotify")
+                    }
+                    Text(song.artist)
+                        .font(.system(size: rank == 1 ? 15 : 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.58))
+                        .lineLimit(2)
+                }
+            }
+
+            trace(for: song)
+        }
+    }
+
+    @ViewBuilder
+    private func artwork(_ song: FoundSong) -> some View {
+        if let asset = song.artwork, asset.hasPrefix("asset://") {
+            Image(String(asset.dropFirst("asset://".count)))
+                .resizable()
+                .scaledToFill()
+        } else if let artwork = song.artwork, let url = URL(string: artwork) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { artworkPlaceholder }
+            }
+        } else {
+            artworkPlaceholder
+        }
+    }
+
+    private var artworkPlaceholder: some View {
+        ZStack {
+            Rectangle().fill(ink.opacity(0.06))
+            Image(systemName: "music.note")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(ink.opacity(0.4))
+        }
+    }
+
+    @ViewBuilder
+    private func trace(for song: FoundSong) -> some View {
+        if let editorial = song.editorial {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(editorial.routeSummary)
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.65))
+                if editorial.scoutReason != editorial.routeSummary {
+                    Text(editorial.scoutReason)
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.56))
+                }
+                if !editorial.evidence.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(editorial.evidence.prefix(3).enumerated()), id: \.offset) { _, receipt in
+                            Text("• \(receipt)")
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.opacity(0.54))
+                        }
+                    }
+                    .padding(.top, 1)
+                }
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let why = song.why, !why.isEmpty {
+            Text(why)
+                .font(.system(size: 15, weight: .semibold, design: .serif))
+                .foregroundStyle(ink.opacity(0.82))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+        }
+    }
+}
+
 #Preview("Home") {
     NavigationStack {
         WormHomeView()
@@ -3676,6 +3918,75 @@ private extension AnyTransition {
     .environment(TasteProfile())
     .environment(NodeProgression(scheduler: UnlockNotificationScheduler()))
 }
+
+/// The finished editorial review in isolation. This deliberately uses fixture
+/// songs and bundled art so the canvas is immediate, offline, and never reaches
+/// into the active user's persisted daily dig.
+#Preview("Done digging") {
+    DoneDiggingRevealView(
+        songs: doneDiggingPreviewSongs,
+        revealedSongKeys: Set(doneDiggingPreviewSongs.map { "\($0.title)|\($0.artist)" }),
+        playingSongKey: nil,
+        ink: .black,
+        onTogglePreview: { _ in },
+        onOpenInSpotify: { _ in }
+    )
+    .background(Color(red: 0.97, green: 0.96, blue: 0.93))
+}
+
+private let doneDiggingPreviewSongs: [FoundSong] = [
+    FoundSong(
+        title: "Stone In Focus",
+        artist: "Aphex Twin",
+        artwork: "asset://discogs-aphex",
+        spotifyURL: "https://open.spotify.com",
+        why: "A suspended piano figure gives your taste for negative space somewhere to settle.",
+        editorial: FoundSongEditorial(
+            journeyID: "open-crate",
+            journeyTitle: "The open crate",
+            routeSummary: "A quiet route from sparse electronics into an overlooked ambient edge.",
+            scoutQuery: "sparse piano, drone, experimental",
+            scoutReason: "The signal was patience: arrangement that lets texture do the talking.",
+            evidence: ["Your saved music repeatedly leaves room around a single motif.", "The trail crossed ambient and experimental selectors before narrowing here."],
+            confidence: 0.91,
+            assayScore: 0.87
+        )
+    ),
+    FoundSong(
+        title: "Hung Up on a Dream",
+        artist: "The Zombies",
+        artwork: "asset://whosampled-hungup",
+        spotifyURL: "https://open.spotify.com",
+        why: "A melodic turn that keeps the warmth but lets the edges blur.",
+        editorial: FoundSongEditorial(
+            journeyID: "side-door",
+            journeyTitle: "The side door",
+            routeSummary: "A familiar pop contour, found from its stranger side.",
+            scoutQuery: "baroque pop, soft psych",
+            scoutReason: "The scout followed your fondness for detail-rich arrangements.",
+            evidence: ["A recurring preference for close harmony and unhurried hooks."],
+            confidence: 0.84,
+            assayScore: 0.78
+        )
+    ),
+    FoundSong(
+        title: "Real Rock",
+        artist: "SoundStream",
+        artwork: "asset://discogs-realrock",
+        spotifyURL: "https://open.spotify.com",
+        why: "A bright left turn, chosen for its patient pulse rather than its genre label.",
+        editorial: FoundSongEditorial(
+            journeyID: "long-way-round",
+            journeyTitle: "The long way round",
+            routeSummary: "A rhythm-first detour through one of the brief's quieter instincts.",
+            scoutQuery: "minimal house, warm percussion",
+            scoutReason: "The route connected repetition with your preference for gradual motion.",
+            evidence: ["Repeated listening patterns favor groove that changes by degrees."],
+            confidence: 0.8,
+            assayScore: 0.73
+        )
+    )
+]
 
 // MARK: - Delivery-time picker preview
 

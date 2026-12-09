@@ -24,14 +24,56 @@ struct DigStep {
 }
 
 struct DigJourney {
+    let title: String
     let steps: [DigStep]
 }
 
 /// A scheduled log line at an absolute time.
 struct DigEntry: Identifiable {
     let id: Int
+    let threadID: Int
+    let threadTitle: String
     let date: Date
     let step: DigStep
+}
+
+private struct DigThread: Identifiable {
+    let id: Int
+    let title: String
+    var entries: [DigEntry]
+}
+
+private enum DigScrollTarget: Hashable {
+    case thread(Int)
+    case entry(Int)
+}
+
+private struct DigBottomPositionKey: PreferenceKey {
+    static let defaultValue = CGFloat.infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct DigTopPositionKey: PreferenceKey {
+    static let defaultValue = CGFloat.infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct DigLatestThreadHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct DigLatestThreadTopKey: PreferenceKey {
+    static let defaultValue = CGFloat.infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
 }
 
 /// The bounds of the underlined description text on the row currently being
@@ -94,7 +136,7 @@ enum DiggingLog {
     // See docs/digging-journeys/digging-mockup-stories.md.
     static let journeys: [DigJourney] = [
         // S01 — The Producer's Other Door (Black Keys → Danger Mouse → The Arcs).
-        DigJourney(steps: [
+        DigJourney(title: "The producer's other door", steps: [
             st(0,   .library,   "PROCESS",      "EL CAMINO: 41 PLAYS LOGGED"),
             st(5,   .reference, "READING",      "EL CAMINO CREDIT SHEET", "CREDIT", "credits-elcamino"),
             st(19,  .reference, "FINDING",      "PRODUCER: DANGER MOUSE"),
@@ -105,7 +147,7 @@ enum DiggingLog {
             st(447, .output,    "SYNTHESIZING", "VERDICT: SAME VOICE, NEW DOOR", "VERDICT"),
         ]),
         // S02 — If Young Metro Don't Trust You (Future → Metro Boomin).
-        DigJourney(steps: [
+        DigJourney(title: "Young Metro's solo trail", steps: [
             st(0,   .library,   "PROCESS",      "MASK OFF x30 THIS MONTH"),
             st(6,   .reference, "READING",      "GENIUS CREDITS: MASK OFF", "CREDIT", "genius-maskoff"),
             st(24,  .reference, "TRACING",      "METRO BOOMIN SOLO RUN"),
@@ -116,7 +158,7 @@ enum DiggingLog {
             st(415, .output,    "RANKING",      "CREDIT LINE > TRACKLIST", "CREDIT"),
         ]),
         // S03 — 387 Versions Deep (Clash → Willie Williams → Real Rock riddim).
-        DigJourney(steps: [
+        DigJourney(title: "387 versions deep", steps: [
             st(0,   .library,   "PROCESS",      "CLASH B-SIDES ON REPEAT"),
             st(7,   .reference, "READING",      "ARMAGIDEON TIME, ORIGINS", nil, "wiki-armagideon"),
             st(26,  .reference, "TRACING",      "RIDDIM: REAL ROCK, 1967", "RIDDIM", "wiki-realrock"),
@@ -127,7 +169,7 @@ enum DiggingLog {
             st(361, .output,    "RANKING",      "ONE RIDDIM, PICK THREE", "RIDDIM"),
         ]),
         // S04 — The Man With 20 Names (Aphex Twin aliases). Holds the one joke.
-        DigJourney(steps: [
+        DigJourney(title: "The man with 20 names", steps: [
             st(0,   .library,   "PROCESS",      "SAW 85-92, EVERY NIGHT"),
             st(8,   .reference, "READING",      "RDJ ALIAS LIST, 20+ NAMES", "ALIAS", "discogs-aphex"),
             st(33,  .records,   "BROWSING",     "POLYGON WINDOW, WARP 1993"),
@@ -139,7 +181,7 @@ enum DiggingLog {
             st(438, .output,    "SYNTHESIZING", "SAME HANDS, NEW NAMES"),
         ]),
         // S05 — Who Wrote That (Tim McGraw → Lori McKenna).
-        DigJourney(steps: [
+        DigJourney(title: "Who wrote that", steps: [
             st(0,   .library,   "PROCESS",      "HUMBLE AND KIND, 14 PLAYS"),
             st(5,   .reference, "READING",      "SOLE WRITER: LORI McKENNA", nil, "wiki-humbleandkind"),
             st(23,  .reference, "TRACING",      "ALSO WROTE: GIRL CRUSH"),
@@ -150,7 +192,7 @@ enum DiggingLog {
             st(436, .output,    "SYNTHESIZING", "SHADOW STEPS FORWARD"),
         ]),
         // S06 — Where the Riff Came From (Madonna → ABBA).
-        DigJourney(steps: [
+        DigJourney(title: "Where the riff came from", steps: [
             st(0,   .library,   "PROCESS",      "HUNG UP, TOP TRACK 2 YRS"),
             st(4,   .records,   "TRACING",      "WHOSAMPLED: HUNG UP", nil, "whosampled-hungup"),
             st(21,  .reference, "READING",      "GIMME! GIMME! GIMME! 1979"),
@@ -160,7 +202,7 @@ enum DiggingLog {
             st(259, .output,    "RANKING",      "THE ORIGINAL STILL WINS"),
         ]),
         // S07 — Slower Hits Harder (cumbia rebajada, Monterrey).
-        DigJourney(steps: [
+        DigJourney(title: "Slower hits harder", steps: [
             st(0,   .library,   "PROCESS",      "CUMBIA CREEPING INTO MIX"),
             st(9,   .reference, "READING",      "REBAJADA: THE SLOW GENRE", "GENRE", "wiki-rebajada"),
             st(44,  .reference, "TRACING",      "COLOMBIA TO MONTERREY"),
@@ -171,7 +213,7 @@ enum DiggingLog {
             st(441, .output,    "SYNTHESIZING", "SLOWER HITS HARDER"),
         ]),
         // S08 — Seven Inches of Therapy (Convulse split & demo).
-        DigJourney(steps: [
+        DigJourney(title: "Seven inches of therapy", steps: [
             st(0,   .library,   "PROCESS",      "HARDCORE SPIKE, 2AM PLAYS"),
             st(6,   .records,   "BROWSING",     "CONVULSE RECORDS BANDCAMP", nil, "bandcamp-convulse"),
             st(38,  .records,   "FINDING",      "GEL / COLD BRATS SPLIT", nil, "bandcamp-shocktherapy"),
@@ -182,7 +224,7 @@ enum DiggingLog {
             st(351, .output,    "RANKING",      "DIY BEATS POLISH"),
         ]),
         // S09 — The Whisky, April '66 (Otis Redding live).
-        DigJourney(steps: [
+        DigJourney(title: "The Whisky, April '66", steps: [
             st(0,   .library,   "PROCESS",      "OTIS: STUDIO CUTS ONLY"),
             st(8,   .reference, "READING",      "WHISKY A GO GO, APR 1966", nil, "wiki-otiswhisky"),
             st(32,  .records,   "BROWSING",     "1968 ATCO PRESSING", "PRESSING", "discogs-otiswhisky"),
@@ -192,7 +234,7 @@ enum DiggingLog {
             st(468, .output,    "SYNTHESIZING", "THE ROOM IS THE POINT"),
         ]),
         // S10 — Password: godislove (SAULT anonymous drop).
-        DigJourney(steps: [
+        DigJourney(title: "Password: godislove", steps: [
             st(0,   .forums,    "FINDING",      "SAULT DROP THREAD, RYM", nil, "rym-sault"),
             st(16,  .reference, "READING",      "5 ALBUMS, 5 DAYS, LOCKED", nil, "pitchfork-sault"),
             st(42,  .reference, "FINDING",      "PASSWORD WAS GODISLOVE"),
@@ -202,7 +244,7 @@ enum DiggingLog {
             st(417, .output,    "SYNTHESIZING", "VERDICT: FACELESS, FLAWLESS", "VERDICT"),
         ]),
         // S11 — Two Lives, One Score (Gould's two Goldbergs).
-        DigJourney(steps: [
+        DigJourney(title: "Two lives, one score", steps: [
             st(0,   .library,   "PROCESS",      "GOLDBERGS: WHICH GOULD?"),
             st(11,  .reference, "READING",      "1955 VS 1981, THE DEBATE", nil, "wiki-goldberg1981"),
             st(46,  .video,     "LISTENING",    "ARIA, 1955: RUNS 1:53"),
@@ -213,7 +255,7 @@ enum DiggingLog {
             st(405, .output,    "RANKING",      "1981 VERSION FOR TONIGHT", "VERSION"),
         ]),
         // S12 — The Dollar Reel (Prix Records / Penny & the Quarters).
-        DigJourney(steps: [
+        DigJourney(title: "The dollar reel", steps: [
             st(0,   .forums,    "FINDING",      "DOLLAR-BIN THREAD, R/VINYL"),
             st(27,  .records,   "CRAWLING",     "DISCOGS UNDER $5, SOUL", nil, "discogs-bargain"),
             st(94,  .records,   "FINDING",      "PRIX RECORDS, COLUMBUS OH"),
@@ -227,7 +269,7 @@ enum DiggingLog {
 
     /// The closing climax burst — same every dig, lands ~2 min before delivery and
     /// resolves the search into the result the notification promises.
-    static let closingJourney = DigJourney(steps: [
+    static let closingJourney = DigJourney(title: "Narrowing the final trail", steps: [
         st(0,   .output, "SYNTHESIZING", "FOLDING TRAILS INTO TASTE", "TASTE"),
         st(34,  .output, "RANKING",      "40 CANDIDATES DOWN TO 9"),
         st(79,  .output, "SKIPPING",     "6 TOO CLOSE TO KNOWN PLAYS"),
@@ -267,199 +309,204 @@ struct DiggingLogView: View {
     /// imeline ~20× and stream continuously, so the
     /// whole system (rows, colors, cursor, iframes, connectors) is visible fast.
     var previewFast: Bool = false
+    var onHeaderUnderlapChange: (Bool) -> Void = { _ in }
 
     @AppStorage(NodeProgression.deliveryTestDeadlineKey) private var deliveryTestDeadlineRaw: Double = 0
 
     @State private var entries: [DigEntry] = []
-    /// A page the user explicitly opened from an underlined source line.
-    @State private var pinned: DigEntry?
     /// The terminal follows output until the person starts reading earlier work.
     @State private var followsLatest = true
-    /// The row pinned to the bottom while live-following. A bound scroll target
-    /// updates in the same layout transaction as an append, avoiding a second,
-    /// asynchronous jump one frame later.
-    @State private var scrollTarget: Int?
+    @State private var currentThreadID: Int?
+    @State private var contentVisible = false
+    @State private var contentPresentationTask: Task<Void, Never>?
+    @State private var latestThreadHeight: CGFloat = 0
+    @State private var scrollGestureActive = false
+    @State private var boundaryCorrectionInFlight = false
     /// This visual trace belongs to the current Home session. It deliberately
     /// starts empty every time Home mounts; persisted dig state is not replayed.
     @State private var sessionStartedAt: Date?
 
-    private let livePromptHeight: CGFloat = 34
-    private let bottomPad: CGFloat = 12
-
     var body: some View {
         GeometryReader { geo in
+            let headerClearance: CGFloat = 54
             TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
-                content(now: ctx.date, size: geo.size)
+                content(
+                    now: ctx.date,
+                    viewportHeight: geo.size.height - headerClearance,
+                    headerClearance: headerClearance
+                )
             }
         }
         .background(DiggingLog.paper.ignoresSafeArea())
         .onAppear {
+            contentPresentationTask?.cancel()
+            contentVisible = false
             let start = Date()
             sessionStartedAt = start
             rebuild(startingAt: start)
             followsLatest = true
+            contentPresentationTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    contentVisible = true
+                }
+            }
+        }
+        .onDisappear {
+            contentPresentationTask?.cancel()
+            contentPresentationTask = nil
         }
         .onChange(of: deliveryTestDeadlineRaw) { _, _ in
             rebuild(startingAt: sessionStartedAt ?? Date())
         }
     }
 
-    private func content(now: Date, size: CGSize) -> some View {
-        let shown = entries.filter { $0.date <= now }
-        let terminalEntries = shown
-        let blink = Int(now.timeIntervalSinceReferenceDate) % 2 == 0
-        let displayShot = pinned
+    private func content(now: Date, viewportHeight: CGFloat, headerClearance: CGFloat) -> some View {
+        let shown = contentVisible ? entries.filter { $0.date <= now } : []
+        let threads = threads(from: shown)
 
-        // Card geometry — shared by the frame and the beam overlay.
-        let cardW = min(240, size.width - 120)          // narrower: clear paper on both sides
-        let cardH = min(cardW * 1.3, size.height * 0.44)
-        let cardTop = max(300, size.height * 0.36)      // dropped lower, well clear of the copy
-        let center = CGPoint(x: size.width * 0.5, y: cardTop + cardH / 2)
-        let bl = CGPoint(x: center.x - cardW / 2 + 14, y: center.y + cardH / 2)
-        let br = CGPoint(x: center.x + cardW / 2 - 14, y: center.y + cardH / 2)
-        let tl = CGPoint(x: center.x - cardW / 2 + 14, y: center.y - cardH / 2)
-        let tr = CGPoint(x: center.x + cardW / 2 - 14, y: center.y - cardH / 2)
-
-        return ZStack {
-            // Scrollable terminal history. The live activity line is deliberately
-            // outside this scroller, fixed to Home's bottom edge.
-            // Tap empty space (below the rows) to close an open frame. Sits UNDER
-            // the rows so tapping a link hits the row first (which replaces/opens).
-            if displayShot != nil {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { closeFrame() }
-                    .zIndex(0)
-            }
-
+        return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(terminalEntries) { entry in
-                        DigLogRow(
-                            step: entry.step,
-                            viewing: entry.id == displayShot?.id,
-                            onSourceTap: entry.step.shot == nil ? nil : { pin(entry) }
-                        )
-                        .frame(height: DigLogRow.height(for: entry.step), alignment: .leading)
-                        .id(entry.id)
+                LazyVStack(spacing: 14) {
+                    Color.clear
+                        .frame(height: 0)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: DigTopPositionKey.self,
+                                    value: proxy.frame(in: .named("dig-scroll")).minY
+                                )
+                            }
+                        }
+
+                    ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                        if index > 0 {
+                            DigThreadSeparator()
+                                .transition(.opacity)
+                        }
+
+                        DigThreadCard(thread: thread, isActive: index == threads.count - 1)
+                            .id(DigScrollTarget.thread(thread.id))
+                            .background {
+                                if index == threads.count - 1 {
+                                    GeometryReader { proxy in
+                                        Color.clear
+                                            .preference(
+                                                key: DigLatestThreadHeightKey.self,
+                                                value: proxy.size.height
+                                            )
+                                            .preference(
+                                                key: DigLatestThreadTopKey.self,
+                                                value: proxy.frame(in: .named("dig-scroll")).minY
+                                            )
+                                    }
+                                }
+                            }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: 1)
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(
+                                        key: DigBottomPositionKey.self,
+                                        value: proxy.frame(in: .named("dig-scroll")).maxY
+                                    )
+                                }
+                            }
+
+                        // Exactly enough tail to let the live bubble reach its
+                        // snap line, but never scroll beyond it.
+                        Color.clear
+                            .frame(height: max(0, viewportHeight - latestThreadHeight - 14))
                     }
                 }
-                .scrollTargetLayout()
-                .frame(
-                    minHeight: max(0, size.height - livePromptHeight - bottomPad),
-                    alignment: .bottomLeading
-                )
-                .padding(.leading, 10)
+                .padding(.horizontal, 19)
+                .padding(.top, 8)
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollPosition(id: $scrollTarget, anchor: .bottom)
-            .padding(.bottom, livePromptHeight + bottomPad)
-            .onChange(of: terminalEntries.last?.id, initial: true) { _, newest in
+            .coordinateSpace(name: "dig-scroll")
+            .padding(.top, headerClearance)
+            .onChange(of: shown.last?.id, initial: true) { _, newest in
+                guard let latest = shown.last else { return }
+                let startedNewThread = currentThreadID != latest.threadID
+                currentThreadID = latest.threadID
+                Haptics.impact(startedNewThread ? .medium : .light)
                 guard followsLatest, let newest else { return }
-                withAnimation(.easeOut(duration: 0.20)) {
-                    scrollTarget = newest
+                withAnimation(.easeInOut(duration: startedNewThread ? 0.48 : 0.36)) {
+                    if startedNewThread {
+                        proxy.scrollTo(DigScrollTarget.thread(latest.threadID), anchor: .top)
+                    } else {
+                        // No anchor means "reveal if needed" rather than forcing
+                        // every new row to the bottom while the thread still fits.
+                        proxy.scrollTo(DigScrollTarget.entry(newest))
+                    }
+                }
+            }
+            .onPreferenceChange(DigBottomPositionKey.self) { bottomY in
+                if bottomY <= viewportHeight + 24 {
+                    followsLatest = true
+                }
+            }
+            .onPreferenceChange(DigTopPositionKey.self) { topY in
+                onHeaderUnderlapChange(topY < 0)
+            }
+            .onPreferenceChange(DigLatestThreadHeightKey.self) { height in
+                latestThreadHeight = height
+            }
+            .onPreferenceChange(DigLatestThreadTopKey.self) { top in
+                guard top < -2,
+                      !scrollGestureActive,
+                      !boundaryCorrectionInFlight,
+                      let currentThreadID else { return }
+                boundaryCorrectionInFlight = true
+                Haptics.tick(intensity: 0.45)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                    proxy.scrollTo(DigScrollTarget.thread(currentThreadID), anchor: .top)
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(420))
+                    boundaryCorrectionInFlight = false
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 4).onChanged { _ in
-                    if followsLatest {
+                DragGesture(minimumDistance: 4)
+                    .onChanged { _ in
+                        if !scrollGestureActive {
+                            scrollGestureActive = true
+                            boundaryCorrectionInFlight = false
+                            Haptics.impact(.soft)
+                        }
                         followsLatest = false
                     }
-                }
+                    .onEnded { _ in scrollGestureActive = false }
             )
-            // A normal tap on the research surface dismisses the page. Buttons
-            // above this gesture still open/replace pages, and a drag continues
-            // to belong to the ScrollView.
-            .onTapGesture {
-                guard displayShot != nil else { return }
-                closeFrame()
-            }
-            .zIndex(1)
-
-            DigLivePrompt(step: terminalEntries.last?.step, blink: blink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: livePromptHeight, alignment: .leading)
-                .background(DiggingLog.paper)
-                .frame(maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(.leading, 10)
-                .padding(.bottom, bottomPad)
-                .zIndex(2)
-
-            // The framed page — smooth SwiftUI transition in/out, per-frame page scan.
-            if let shot = displayShot, let key = shot.step.shot {
-                ZStack(alignment: .topTrailing) {
-                    DigIframe(key: key, since: shot.date)
-
-                    Button { closeFrame() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.black.opacity(0.72))
-                            .frame(width: 28, height: 28)
-                            .background(Color.white.opacity(0.94), in: Circle())
-                            .overlay(Circle().stroke(Color.black.opacity(0.14), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .offset(x: 10, y: -10)
-                    .accessibilityLabel("Close page")
-                }
-                .frame(width: cardW, height: cardH)
-                .position(center)
-                .id(shot.id)
-                .zIndex(3)
-            }
-        }
-        // Beam that points at — and follows — the underlined description text of the
-        // row being viewed, tracking it as the log scrolls up.
-        .overlayPreferenceValue(ViewedTextAnchorKey.self) { anchor in
-            GeometryReader { proxy in
-                if let anchor {
-                    let rect = proxy[anchor]
-                    let apex = CGPoint(x: rect.minX + 3, y: rect.midY)
-                    // When the line sits beside/behind the frame, the beam would cross
-                    // it — just hide it in that case.
-                    let behindFrame = apex.y > cardTop && apex.y < cardTop + cardH
-                    if !behindFrame {
-                        // Come out of the card edge nearest the line: bottom (point down)
-                        // when the line is below the frame, top (point up) when above.
-                        let fromTop = apex.y < center.y
-                        let a = fromTop ? tl : bl
-                        let b = fromTop ? tr : br
-                        ZStack {
-                            Path { p in
-                                p.move(to: a); p.addLine(to: apex); p.addLine(to: b); p.closeSubpath()
-                            }
-                            .fill(DiggingLog.ink.opacity(0.05))
-                            Path { p in
-                                p.move(to: a); p.addLine(to: apex)
-                                p.move(to: b); p.addLine(to: apex)
-                            }
-                            .stroke(DiggingLog.ink.opacity(0.7), lineWidth: 1)
-                        }
-                        .transition(.opacity)
-                    }
-                }
-            }
-            .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.28), value: displayShot?.id)
+            .animation(.spring(response: 0.46, dampingFraction: 0.86), value: shown.count)
+            .animation(.spring(response: 0.40, dampingFraction: 0.88), value: latestThreadHeight)
         }
     }
 
-    /// Close the page the person opened. Incoming logs never replace it.
-    private func closeFrame() {
-        Haptics.impact(.light)
-        pinned = nil
-    }
-
-    private func pin(_ entry: DigEntry) {
-        guard entry.step.shot != nil else { return }
-        Haptics.impact(.light)
-        pinned = DigEntry(id: entry.id, date: Date(), step: entry.step)
+    private func threads(from entries: [DigEntry]) -> [DigThread] {
+        entries.reduce(into: []) { result, entry in
+            if result.last?.id == entry.threadID {
+                result[result.count - 1].entries.append(entry)
+            } else {
+                result.append(DigThread(
+                    id: entry.threadID,
+                    title: entry.threadTitle,
+                    entries: [entry]
+                ))
+            }
+        }
     }
 
     // MARK: - Timeline
 
     private func rebuild(startingAt sessionStart: Date) {
+        currentThreadID = nil
+        followsLatest = true
         if previewFast {
             entries = Self.previewSchedule()
             return
@@ -483,7 +530,7 @@ struct DiggingLogView: View {
     /// A route takes time: a page opens, the worm reads/listens, then follows the
     /// next lead. We do not fill the gaps with generic "activity" lines.
     static func schedule(digStart: Date, delivery: Date) -> [DigEntry] {
-        var out: [(Date, DigStep)] = []
+        var out: [(Date, Int, String, DigStep)] = []
         let milliseconds = Int64((digStart.timeIntervalSinceReferenceDate * 1_000).rounded())
         var rng = DigRNG(seed: UInt64(bitPattern: milliseconds))
 
@@ -499,6 +546,7 @@ struct DiggingLogView: View {
         var lastJourney = -1
         var journeyDeck: [Int] = []
         var guardCount = 0
+        var threadID = 0
         while t < closeStart.addingTimeInterval(-20), guardCount < 400 {
             guardCount += 1
             if journeyDeck.isEmpty {
@@ -511,7 +559,8 @@ struct DiggingLogView: View {
             let idx = journeyDeck.removeFirst()
             lastJourney = idx
             let j = DiggingLog.journeys[idx]
-            append(journey: j, startingAt: t, scale: activityScale, into: &out)
+            append(journey: j, threadID: threadID, startingAt: t, scale: activityScale, into: &out)
+            threadID += 1
             let dur = (j.steps.last?.offset ?? 0) * activityScale
             // A route closes before the next one starts. This is the natural
             // breathing room of research, not a fake idle state.
@@ -520,13 +569,21 @@ struct DiggingLogView: View {
         }
 
         // Closing climax, always, ending right at delivery.
-        append(journey: close, startingAt: closeStart, scale: 1, into: &out)
+        append(journey: close, threadID: threadID, startingAt: closeStart, scale: 1, into: &out)
 
         return out
             .filter { $0.0 <= delivery }
             .sorted { $0.0 < $1.0 }
             .enumerated()
-            .map { DigEntry(id: $0.offset, date: $0.element.0, step: $0.element.1) }
+            .map {
+                DigEntry(
+                    id: $0.offset,
+                    threadID: $0.element.1,
+                    threadTitle: $0.element.2,
+                    date: $0.element.0,
+                    step: $0.element.3
+                )
+            }
     }
 
     /// Every screenshot-backed route opens a source before the authored action
@@ -534,9 +591,10 @@ struct DiggingLogView: View {
     /// the browser frame a proper cause-and-effect moment in the transcript.
     private static func append(
         journey: DigJourney,
+        threadID: Int,
         startingAt start: Date,
         scale: Double,
-        into output: inout [(Date, DigStep)]
+        into output: inout [(Date, Int, String, DigStep)]
     ) {
         for (index, step) in journey.steps.enumerated() {
             let date = start.addingTimeInterval(step.offset * scale)
@@ -552,9 +610,9 @@ struct DiggingLogView: View {
                     shot: nil
                 )
                 let openingLead = max(0.25, min(1.4, scale * 3))
-                output.append((date.addingTimeInterval(-openingLead), opening))
+                output.append((date.addingTimeInterval(-openingLead), threadID, journey.title, opening))
             }
-            output.append((date, expanded(step, next: next, ordinal: index)))
+            output.append((date, threadID, journey.title, expanded(step, next: next, ordinal: index)))
 
             // Long source reads have a visible, route-specific reasoning step:
             // the exact lead being tested against the next named source.
@@ -570,7 +628,7 @@ struct DiggingLogView: View {
                 artifact: nil,
                 shot: nil
             )
-            output.append((date.addingTimeInterval(gap * 0.52), connection))
+            output.append((date.addingTimeInterval(gap * 0.52), threadID, journey.title, connection))
         }
     }
 
@@ -626,14 +684,14 @@ struct DiggingLogView: View {
     /// route so the Home canvas opens on real evidence and a visible browser frame.
     static func previewSchedule() -> [DigEntry] {
         let now = Date()
-        var out: [(Date, DigStep)] = []
+        var out: [(Date, Int, String, DigStep)] = []
         var rng = DigRNG(seed: 20_240_607)
         var t = now.addingTimeInterval(-16)
         let scale = 0.05
         let gap = 2.0
         var last = -1
         var journeyDeck: [Int] = []
-        for _ in 0..<120 {
+        for threadID in 0..<120 {
             if journeyDeck.isEmpty {
                 journeyDeck = Array(DiggingLog.journeys.indices)
                 journeyDeck.shuffle(using: &rng)
@@ -644,141 +702,149 @@ struct DiggingLogView: View {
             let idx = journeyDeck.removeFirst()
             last = idx
             let j = DiggingLog.journeys[idx]
-            append(journey: j, startingAt: t, scale: scale, into: &out)
+            append(journey: j, threadID: threadID, startingAt: t, scale: scale, into: &out)
             let burstLen = (j.steps.last?.offset ?? 0) * scale
             t = t.addingTimeInterval(burstLen + gap)
         }
         return out
             .sorted { $0.0 < $1.0 }
             .enumerated()
-            .map { DigEntry(id: $0.offset, date: $0.element.0, step: $0.element.1) }
+            .map {
+                DigEntry(
+                    id: $0.offset,
+                    threadID: $0.element.1,
+                    threadTitle: $0.element.2,
+                    date: $0.element.0,
+                    step: $0.element.3
+                )
+            }
     }
 
 }
 
-// MARK: - Log row
+// MARK: - Thread cards
 
-/// One compact research event. The lane dot, quiet clock, strong action, and
-/// description create a readable hierarchy without turning each row into a card.
-private struct DigLogRow: View {
-    let step: DigStep
-    /// True while its screenshot is open — the whole description underlines to read
-    /// as "this is what's being viewed."
-    var viewing: Bool = false
-    /// Only screenshot-backed, underlined source text receives this action.
-    var onSourceTap: (() -> Void)? = nil
+private struct DigThreadCard: View {
+    let thread: DigThread
+    let isActive: Bool
 
-    private var isRouteOrigin: Bool { step.verb == "PROCESS" }
-    private var isSourceVisit: Bool { step.shot != nil }
-    private var isReasoning: Bool { step.verb == "LINKING" }
-
-    static func height(for step: DigStep) -> CGFloat {
-        if step.verb == "PROCESS" { return 46 }
-        if step.shot != nil { return 32 }
-        return 25
-    }
-
-    @ViewBuilder
     var body: some View {
-        if isSourceVisit {
-            Button {
-                onSourceTap?()
-            } label: {
-                rowContent
+        VStack(alignment: .leading, spacing: 16) {
+            Text(thread.title)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundStyle(DiggingLog.ink.opacity(0.64))
+                .lineLimit(2)
+
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(thread.entries) { entry in
+                    DigThreadLogRow(step: entry.step)
+                        .id(DigScrollTarget.entry(entry.id))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
-            .buttonStyle(.plain)
-        } else {
-            rowContent
+
+            if isActive {
+                DigWorkingDots()
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 21)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(red: 0.89, green: 0.88, blue: 0.83),
+            in: RoundedRectangle(cornerRadius: 28, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .stroke(DiggingLog.ink.opacity(0.30), lineWidth: 0.8)
+        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: thread.entries.count)
+    }
+}
+
+private struct DigThreadLogRow: View {
+    let step: DigStep
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(displayVerb)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundStyle(verbColor)
+                .frame(width: 84, alignment: .leading)
+
+            Text(sentenceCasedDescription)
+                .font(.system(size: 14, weight: .regular, design: .rounded))
+                .foregroundStyle(DiggingLog.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var rowContent: some View {
-        Group {
-            if isRouteOrigin {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(step.verb)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(DiggingLog.ink.opacity(0.42))
-                    descriptionText
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .anchorPreference(key: ViewedTextAnchorKey.self, value: .bounds) {
-                            viewing ? $0 : nil
-                        }
+    private var sentenceCasedDescription: String {
+        let lowercased = step.desc.lowercased()
+        guard let first = lowercased.first else { return lowercased }
+        return first.uppercased() + lowercased.dropFirst()
+    }
+
+    private var displayVerb: String {
+        switch step.verb {
+        case "SYNTHESIZING": "THINKING"
+        case "RATE-LIMITED": "WAITING"
+        case "EXTRACTING": "PULLING"
+        case "CONNECTING": "LINKING"
+        case "COMPARING": "CHECKING"
+        default: step.verb
+        }
+    }
+
+    /// Okabe-Ito-derived hues remain distinguishable for common color-vision
+    /// deficiencies; the written verbs carry the meaning independently of color.
+    private var verbColor: Color {
+        switch step.lane {
+        case .library:   Color(red: 0.00, green: 0.37, blue: 0.66)
+        case .forums:    Color(red: 0.67, green: 0.27, blue: 0.52)
+        case .reference: Color(red: 0.80, green: 0.25, blue: 0.08)
+        case .video:     Color(red: 0.72, green: 0.43, blue: 0.00)
+        case .records:   Color(red: 0.00, green: 0.48, blue: 0.35)
+        case .output:    Color(red: 0.28, green: 0.31, blue: 0.40)
+        case .fault:     Color(red: 0.70, green: 0.09, blue: 0.15)
+        }
+    }
+}
+
+private struct DigWorkingDots: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let phase = context.date.timeIntervalSinceReferenceDate * 3.2
+            HStack(spacing: 5) {
+                ForEach(0..<3, id: \.self) { index in
+                    let wave = (sin(phase - Double(index) * 0.85) + 1) / 2
+                    Circle()
+                        .fill(DiggingLog.ink.opacity(0.18 + wave * 0.42))
+                        .frame(width: 6, height: 6)
+                        .offset(y: -wave * 2)
                 }
-                .padding(.vertical, 5)
-                .padding(.horizontal, 5)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(step.verb)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(DiggingLog.ink.opacity(0.42))
-                        .frame(width: 76, alignment: .leading)
-                    descriptionText
-                        .font(.system(size: 13, weight: isSourceVisit ? .semibold : .regular, design: .rounded))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .anchorPreference(key: ViewedTextAnchorKey.self, value: .bounds) {
-                            viewing ? $0 : nil
-                        }
-                }
-                .padding(.horizontal, 5)
-                .padding(.leading, isReasoning ? 12 : 0)
-                .opacity(isReasoning ? 0.5 : 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .background(viewing ? DiggingLog.ink.opacity(0.045) : .clear)
-    }
-
-    private var descriptionText: Text {
-        // Underline == has a screenshot == tappable. Anything without a shot is
-        // plain text (no dangling underline you can't click).
-        let u = step.shot != nil
-        guard let artifact = step.artifact, let range = step.desc.range(of: artifact) else {
-            return Text(step.desc).foregroundColor(DiggingLog.ink).underline(u)
-        }
-        let pre = String(step.desc[step.desc.startIndex..<range.lowerBound])
-        let post = String(step.desc[range.upperBound...])
-        return Text(pre).foregroundColor(DiggingLog.ink).underline(u)
-            + Text(artifact).foregroundColor(DiggingLog.ink).bold().underline(u)
-            + Text(post).foregroundColor(DiggingLog.ink).underline(u)
+        .accessibilityLabel("Still digging")
     }
 }
 
-/// The terminal's bottom edge behaves like a model's live work indicator: it
-/// keeps changing between substantive rows and makes the crawler feel occupied.
-private struct DigLivePrompt: View {
-    let step: DigStep?
-    let blink: Bool
-
-    private var current: (verb: String, detail: String) {
-        guard let step else { return ("PROCESS", "OPENING TODAY'S DIG") }
-        return (step.verb, step.desc)
-    }
-
+private struct DigThreadSeparator: View {
     var body: some View {
-        HStack(spacing: 8) {
-            Text(current.verb)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .foregroundStyle(DiggingLog.ink.opacity(0.58))
-            Text(current.detail)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundStyle(DiggingLog.ink.opacity(0.76))
-                .lineLimit(1)
-            Text("▍")
-                .font(.system(size: 12, weight: .regular, design: .rounded))
-                .foregroundStyle(DiggingLog.ink)
-                .opacity(blink ? 1 : 0)
-            Spacer(minLength: 0)
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { _ in
+                Circle()
+                    .fill(DiggingLog.ink.opacity(0.16))
+                    .frame(width: 7, height: 7)
+            }
         }
-        .padding(.leading, 2)
-        .padding(.top, 8)
-        .overlay(alignment: .top) {
-            Rectangle().fill(DiggingLog.ink.opacity(0.12)).frame(height: 1)
-        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 1)
+        .accessibilityHidden(true)
     }
 }
 
@@ -880,15 +946,20 @@ private struct DigIframe: View {
 #Preview("Waiting screen") {
     ZStack(alignment: .top) {
         DiggingLogView(deliveryHour: 20, deliveryMinute: 0, previewFast: true)
-        VStack(spacing: 4) {
-            Text("i'll be back in")
-                .font(.system(size: 22, weight: .semibold, design: .serif))
-                .foregroundColor(DiggingLog.ink.opacity(0.8))
-            Text("6h 34m")
-                .font(.system(size: 46, weight: .heavy, design: .serif))
-                .foregroundColor(DiggingLog.ink)
+        Text("Digging: 21:04:38")
+            .font(.system(size: 28, weight: .regular, design: .rounded))
+            .monospacedDigit()
+            .padding(.top, 76)
+
+        HStack {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .frame(width: 42, height: 42)
+                .background(DiggingLog.ink.opacity(0.10), in: Circle())
+            Spacer()
         }
-        .padding(.top, 96)
+        .padding(.top, 66)
+        .padding(.horizontal, 19)
     }
     .ignoresSafeArea()
 }
@@ -898,8 +969,7 @@ private struct DigIframe: View {
     DiggingLogView(deliveryHour: 20, deliveryMinute: 0, previewFast: true)
 }
 
-/// Static tuner: one row per lane/verb (incl. artifact underline, cursor) plus an
-/// iframe, so styling can be edited without waiting for animation.
+/// Static tuner for the accessible action palette.
 #Preview("Components") {
     DigComponentsPreview()
 }
@@ -919,12 +989,9 @@ private struct DigComponentsPreview: View {
         ZStack {
             DiggingLog.paper.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(samples.enumerated()), id: \.offset) { i, step in
-                    DigLogRow(step: step)
+                ForEach(Array(samples.enumerated()), id: \.offset) { _, step in
+                    DigThreadLogRow(step: step)
                 }
-                DigIframe(key: "wiki_metro")
-                    .frame(width: 260, height: 320)
-                    .padding(.top, 16)
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)

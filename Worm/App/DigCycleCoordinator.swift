@@ -81,6 +81,24 @@ final class DigCycleCoordinator {
         self.defaults = defaults
         self.revealDate = defaults.string(forKey: Key.revealDate) ?? ""
         self.lastRevealedDate = defaults.string(forKey: Key.lastRevealedDate) ?? ""
+        loadCachedRecommendations()
+    }
+
+    /// A cached batch becomes reviewable only at its scheduled delivery moment.
+    /// We intentionally cache tomorrow's dig ahead of time, so cache presence
+    /// alone must never bypass today's digging screen.
+    func hasReadyReveal(
+        deliveryHour: Int,
+        deliveryMinute: Int,
+        testDeadline: TimeInterval = 0,
+        now: Date = .now
+    ) -> Bool {
+        guard !revealDate.isEmpty, recommendations.count >= 3 else { return false }
+        if testDeadline > 0 {
+            return Date(timeIntervalSinceReferenceDate: testDeadline) <= now
+        }
+        guard let moment = revealMoment(revealDate, hour: deliveryHour, minute: deliveryMinute) else { return false }
+        return moment <= now
     }
 
     func beginWaiting(input: DigCycleSyncInput, testDeadline: TimeInterval, now: Date = .now) {
@@ -113,7 +131,8 @@ final class DigCycleCoordinator {
         if let token = input.spotifyRefreshToken { await WormAPI.postSpotifySource(refreshToken: token) }
 
         var response = await WormAPI.fetchToday()
-        if response == nil || response?.ready != true,
+        let alreadyAcknowledged = response?.cycleDate.map { String($0.prefix(10)) } == lastRevealedDate
+        if response == nil || response?.ready != true || alreadyAcknowledged,
            let run = await WormAPI.triggerDig(), let recommendations = run.recommendations, !recommendations.isEmpty {
             response = WormAPI.TodayResponse(ready: true, cycleDate: run.cycleDate, deliveryHour: input.deliveryHour, deliveryMinute: input.deliveryMinute, recommendations: recommendations)
         }
@@ -133,7 +152,6 @@ final class DigCycleCoordinator {
         guard let response, let cycleDate = response.cycleDate, !response.recommendations.isEmpty else { return }
         recommendations = mapped(response.recommendations)
         revealDate = String(cycleDate.prefix(10))
-        lastRevealedDate = revealDate
         persist()
     }
 
@@ -174,7 +192,6 @@ final class DigCycleCoordinator {
 
     private func persist() {
         defaults.set(revealDate, forKey: Key.revealDate)
-        defaults.set(lastRevealedDate, forKey: Key.lastRevealedDate)
         if let data = try? JSONEncoder().encode(CachedRecommendations(revealDate: revealDate, recommendations: recommendations)) {
             defaults.set(data, forKey: Key.recommendations)
         }
@@ -212,11 +229,15 @@ final class DigCycleCoordinator {
     }
 
     private func revealMoment(_ date: String, input: DigCycleSyncInput) -> Date? {
+        revealMoment(date, hour: input.deliveryHour, minute: input.deliveryMinute)
+    }
+
+    private func revealMoment(_ date: String, hour: Int, minute: Int) -> Date? {
         let parts = date.prefix(10).split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         var components = DateComponents()
         components.year = parts[0]; components.month = parts[1]; components.day = parts[2]
-        components.hour = input.deliveryHour; components.minute = input.deliveryMinute
+        components.hour = hour; components.minute = minute
         return Calendar.current.date(from: components)
     }
 

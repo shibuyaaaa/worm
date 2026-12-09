@@ -1,6 +1,23 @@
 import UIKit
 import UserNotifications
 import AVFoundation
+import Observation
+
+/// Keeps a notification tap alive while SwiftUI is still showing the splash.
+/// A NotificationCenter broadcast is lossy during a cold launch because Home has
+/// not mounted yet; this value is observed by RootView and handed to Home once
+/// it exists.
+@MainActor
+@Observable
+final class DailyDigNotificationRoute {
+    static let shared = DailyDigNotificationRoute()
+
+    private(set) var requestID = 0
+
+    func open() {
+        requestID &+= 1
+    }
+}
 
 /// Handles local unlock notifications: shows them even in the foreground, and on
 /// tap flags that the user came in to see an unlock so the home surface can react.
@@ -30,13 +47,21 @@ final class WormAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         [.banner, .sound]
     }
 
-    // On tap, broadcast so the home surface can open the waiting unlock.
+    // Keep daily-dig taps through the splash, then route Home into the pending
+    // song review. Node-unlock taps retain their existing in-app behavior.
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        if response.notification.request.content.userInfo["route"] as? String == "unlock" {
+        switch response.notification.request.content.userInfo["route"] as? String {
+        case "daily-dig":
+            await MainActor.run {
+                DailyDigNotificationRoute.shared.open()
+            }
+        case "unlock":
             await MainActor.run {
                 NotificationCenter.default.post(name: .wormUnlockTapped, object: nil)
             }
+        default:
+            break
         }
     }
 }
