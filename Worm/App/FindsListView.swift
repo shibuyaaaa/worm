@@ -1,10 +1,22 @@
 import SwiftUI
 
-/// Everything Worm has found, under the live digging log. Oldest at the top,
-/// each delivery under its date, and a new delivery lands at the bottom. Finds
-/// never expire, so this only ever grows.
+/// One of Worm's threads. A dig thread holds a delivery's finds (Worm's line,
+/// then the songs) and the work behind them, with the worm at the bottom while
+/// it's live. An ask thread holds the conversation: their messages, Worm's
+/// replies with his approach and steps, and a card for each page he made.
 struct FindsListView: View {
-    let batches: [DeliveredBatch]
+    /// Deliveries shown inline: Worm's line, then their songs.
+    var batches: [DeliveredBatch] = []
+    /// The dig's work (see WorkLog); `end` closes a past dig.
+    var work: (seeds: ResearchSeeds, digStart: Date, end: Date?)? = nil
+    /// Right after the work: the worm at work.
+    var footer: AnyView? = nil
+    /// The conversation, in order.
+    var entries: [ChatLog.Entry] = []
+    /// The pages Worm made for asks, by batch id.
+    var pages: [String: DeliveredBatch] = [:]
+    /// Worm is writing a reply here (typing dots).
+    var replying = false
     let playingSongKey: String?
     let ink: Color
     let isSaved: (FoundSong) -> Bool
@@ -12,89 +24,89 @@ struct FindsListView: View {
     let onDelete: (FoundSong) -> Void
     let onTogglePreview: (FoundSong) -> Void
     let onOpenInSpotify: (FoundSong) -> Void
-    /// Make (or open) the Spotify playlist for an asked-for playlist batch.
-    var onPlaylist: (DeliveredBatch) -> Void = { _ in }
-    /// The batch whose playlist is being made right now.
-    var makingPlaylistFor: String? = nil
-    /// Room at the bottom for the floating tab bar.
+    /// Room at the bottom for the composer.
     var bottomInset: CGFloat = 96
+    /// Open the page Worm made for an ask.
+    var onOpenRequest: (DeliveredBatch) -> Void = { _ in }
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
                 ForEach(batches) { batch in
-                    Text(Self.header(for: batch))
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.5))
-                        .padding(.top, 18)
-                        .padding(.bottom, 2)
+                    ChatBubble(entry: .init(id: UUID(), role: .worm, text: Self.header(for: batch), date: .now), ink: ink)
+                        .padding(.top, 10)
                         .findListRow()
+                    songRows(batch)
+                }
 
-                    if let facet = batch.facet {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("new side of you: \(facet.name.lowercased())")
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                                .foregroundStyle(ink)
-                            Text(facet.summary)
-                                .font(.system(size: 14, weight: .medium, design: .rounded))
-                                .foregroundStyle(ink.opacity(0.62))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 4)
+                if let work {
+                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart, end: work.end, shown: 3)
+                        .padding(.top, 14)
                         .findListRow()
-                    }
+                }
+                if let footer { footer.findListRow() }
 
-                    if let subject = batch.subject {
-                        SubjectCard(subject: subject, ink: ink)
-                            .padding(.vertical, 4)
+                ForEach(entries) { entry in
+                    if entry.role == .worm {
+                        WormReply(entry: entry, ink: ink).findListRow()
+                        if let id = entry.batchID, let page = pages[id] {
+                            RevealAfterSteps(entry: entry) {
+                                RequestCard(batch: page, ink: ink) { onOpenRequest(page) }
+                                    .padding(.vertical, 6)
+                            }
                             .findListRow()
-                    }
-
-                    if batch.requestKind == "playlist" {
-                        Button { onPlaylist(batch) } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: batch.playlistURL == nil ? "plus.circle.fill" : "arrow.up.right.circle.fill")
-                                Text(makingPlaylistFor == batch.id ? "making it…"
-                                     : batch.playlistURL == nil ? "make it a spotify playlist" : "open the playlist in spotify")
-                            }
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                            .foregroundStyle(ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(ink.opacity(0.07), in: Capsule())
                         }
-                        .buttonStyle(.plain)
-                        .disabled(makingPlaylistFor == batch.id)
-                        .padding(.vertical, 4)
-                        .findListRow()
+                    } else {
+                        ChatBubble(entry: entry, ink: ink).padding(.top, 8).findListRow()
                     }
-
-                    ForEach(batch.songs, id: \.self) { song in
-                        FindRow(
-                            song: song,
-                            isPlaying: playingSongKey == Self.key(song),
-                            isSaved: isSaved(song),
-                            ink: ink,
-                            onToggleSave: { onToggleSave(song) },
-                            onTogglePreview: { onTogglePreview(song) },
-                            onOpenInSpotify: { onOpenInSpotify(song) }
-                        )
-                        .findListRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) { onDelete(song) } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
-                        }
+                }
+                if replying {
+                    HStack {
+                        TypingDots(color: ink.opacity(0.5))
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .background(ink.opacity(0.055), in: Capsule())
+                        Spacer()
                     }
+                    .padding(.vertical, 5)
+                    .findListRow()
+                    .transition(.opacity)
                 }
                 Color.clear.frame(height: bottomInset).findListRow().id("finds-end")
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .onAppear { proxy.scrollTo("finds-end", anchor: .bottom) }
             .onChange(of: batches.last?.id) { _, _ in
                 withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo("finds-end", anchor: .bottom) }
+            }
+            .onChange(of: entries.count) { _, _ in
+                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("finds-end", anchor: .bottom) }
+            }
+            .onChange(of: replying) { _, _ in
+                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("finds-end", anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder private func songRows(_ batch: DeliveredBatch) -> some View {
+        ForEach(batch.songs, id: \.self) { song in
+            FindRow(
+                song: song,
+                isPlaying: playingSongKey == Self.key(song),
+                isSaved: isSaved(song),
+                ink: ink,
+                onToggleSave: { onToggleSave(song) },
+                onTogglePreview: { onTogglePreview(song) },
+                onOpenInSpotify: { onOpenInSpotify(song) }
+            )
+            .findListRow()
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) { onDelete(song) } label: {
+                    Label("Remove", systemImage: "trash")
+                }
             }
         }
     }
@@ -130,6 +142,9 @@ struct FindsListView: View {
 
 /// The tracks they've hearted, most recently saved first. Swiping across one
 /// takes it off the list.
+/// Saved, off the chat's heart: the tracks they hearted, and below them what
+/// Worm remembers they told him (swipe one away to make him forget). A back
+/// button returns to the chat.
 struct SavedListView: View {
     let songs: [FoundSong]
     let playingSongKey: String?
@@ -137,42 +152,86 @@ struct SavedListView: View {
     let onUnsave: (FoundSong) -> Void
     let onTogglePreview: (FoundSong) -> Void
     let onOpenInSpotify: (FoundSong) -> Void
-    var bottomInset: CGFloat = 96
+    var notes: [WormMemory.Note] = []
+    var onForget: (WormMemory.Note) -> Void = { _ in }
+    var onBack: () -> Void = {}
+    var bottomInset: CGFloat = 40
 
     var body: some View {
-        if songs.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(ink.opacity(0.3))
-                Text("tap the heart on anything i find and it lands here")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.42))
-                    .multilineTextAlignment(.center)
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: onBack) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                        Text("chat")
+                    }
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ink)
+                    .frame(height: 44)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("saved")
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink)
+                Spacer()
+                Color.clear.frame(width: 60, height: 44)
             }
-            .padding(.horizontal, 40)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+            .padding(.horizontal, 16)
+
             List {
-                Text(songs.count == 1 ? "1 saved" : "\(songs.count) saved")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.5))
-                    .padding(.top, 8)
+                if songs.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "heart")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(ink.opacity(0.3))
+                        Text("tap the heart on anything i find and it lands here")
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.42))
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
                     .findListRow()
-                ForEach(songs, id: \.self) { song in
-                    FindRow(
-                        song: song,
-                        isPlaying: playingSongKey == FindsListView.key(song),
-                        isSaved: true,
-                        ink: ink,
-                        onToggleSave: { onUnsave(song) },
-                        onTogglePreview: { onTogglePreview(song) },
-                        onOpenInSpotify: { onOpenInSpotify(song) }
-                    )
-                    .findListRow()
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) { onUnsave(song) } label: {
-                            Label("Remove", systemImage: "trash")
+                } else {
+                    sectionTitle(songs.count == 1 ? "1 saved" : "\(songs.count) saved")
+                    ForEach(songs, id: \.self) { song in
+                        FindRow(
+                            song: song,
+                            isPlaying: playingSongKey == FindsListView.key(song),
+                            isSaved: true,
+                            ink: ink,
+                            onToggleSave: { onUnsave(song) },
+                            onTogglePreview: { onTogglePreview(song) },
+                            onOpenInSpotify: { onOpenInSpotify(song) }
+                        )
+                        .findListRow()
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) { onUnsave(song) } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+
+                if !notes.isEmpty {
+                    sectionTitle("what i remember")
+                        .padding(.top, 18)
+                    ForEach(notes) { note in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(note.text)
+                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.opacity(0.85))
+                            Text(note.date.formatted(.relative(presentation: .named)))
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.opacity(0.4))
+                        }
+                        .padding(.vertical, 6)
+                        .findListRow()
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) { onForget(note) } label: {
+                                Label("Forget", systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -182,6 +241,14 @@ struct SavedListView: View {
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
         }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .foregroundStyle(ink.opacity(0.5))
+            .padding(.top, 8)
+            .findListRow()
     }
 }
 
@@ -197,7 +264,7 @@ private extension View {
 
 /// The artist or album a find came back with: its photo or cover, what it is,
 /// why it's the answer, and a way into Spotify. Its songs follow as finds.
-private struct SubjectCard: View {
+struct SubjectCard: View {
     let subject: WormAPI.AskSubject
     let ink: Color
     @Environment(\.openURL) private var openURL
@@ -259,7 +326,7 @@ private struct SubjectCard: View {
 /// One find as a message from Worm: a compact bubble with the cover (tap to
 /// play), the song, the artist and how big they are, and a one-line headline
 /// for why. Tap the bubble for the full blurb.
-private struct FindRow: View {
+struct FindRow: View {
     let song: FoundSong
     let isPlaying: Bool
     let isSaved: Bool
@@ -405,5 +472,60 @@ private struct FindRow: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ink.opacity(0.4))
         }
+    }
+}
+
+
+/// One line in the chat. Theirs sit on the right in ink; Worm's on the left,
+/// in the same soft bubble as his finds. A photo or a Shazam match rides on
+/// their message.
+struct ChatBubble: View {
+    let entry: ChatLog.Entry
+    let ink: Color
+
+    private var mine: Bool { entry.role == .user }
+
+    var body: some View {
+        HStack {
+            if mine { Spacer(minLength: 48) }
+            VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+                if let name = entry.photo, let image = ChatLog.photo(name) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 180, height: 180)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                if let heard = entry.heard {
+                    HStack(spacing: 10) {
+                        AsyncImage(url: heard.artwork.flatMap(URL.init(string:))) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: { Color.white.opacity(0.15) }
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(heard.title).font(.system(size: 14, weight: .bold, design: .rounded)).lineLimit(1)
+                            Text(heard.artist).font(.system(size: 12, weight: .medium, design: .rounded)).opacity(0.75).lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(10)
+                    .background(ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
+                        .foregroundStyle(mine ? Color.white : ink.opacity(0.88))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(mine ? ink : ink.opacity(0.055), in: UnevenRoundedRectangle(
+                            topLeadingRadius: mine ? 18 : 6, bottomLeadingRadius: 18,
+                            bottomTrailingRadius: 18, topTrailingRadius: mine ? 6 : 18, style: .continuous))
+                }
+            }
+            if !mine { Spacer(minLength: 48) }
+        }
+        .padding(.vertical, 4)
     }
 }

@@ -51,6 +51,8 @@
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Worm reads your Apple Music library, listening history, and recommendations to build your music personality node.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Worm listens for a few seconds to recognize the song that's playing, when you tap Shazam.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Worm uses your camera for the selfie you snap him — the first thing he learns about you is your face.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
