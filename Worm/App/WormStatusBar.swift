@@ -83,6 +83,8 @@ struct WorkLog: View {
     let seeds: ResearchSeeds
     /// When this dig began.
     let digStart: Date
+    /// When a past dig ended (its delivery); nil while it's live.
+    var end: Date? = nil
     /// How many recent beats to show in full.
     var shown = 10
 
@@ -96,7 +98,7 @@ struct WorkLog: View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let first = ResearchScript.index(at: digStart)
             // The beat in progress shows on the composer; the chat holds the done ones.
-            let last = ResearchScript.index(at: ctx.date) - 1
+            let last = ResearchScript.index(at: end.map { min($0, ctx.date) } ?? ctx.date) - 1
             let start = max(first, last - shown + 1)
             VStack(alignment: .leading, spacing: 10) {
                 if start > first {

@@ -274,9 +274,15 @@ enum WormAPI {
     }
 
     /// `photo`: a JPEG from the chat's camera, with the words or instead of them.
-    static func ask(_ text: String, photo: Data? = nil) async -> AskResponse? {
+    /// One earlier turn in the thread, so a follow-up can build on it.
+    struct AskTurn { let role: String; let text: String; let picks: [String] }
+
+    static func ask(_ text: String, photo: Data? = nil, history: [AskTurn] = []) async -> AskResponse? {
         var body: [String: Any] = ["deviceId": deviceID, "text": text]
         if let photo { body["image"] = photo.base64EncodedString() }
+        if !history.isEmpty {
+            body["history"] = history.suffix(8).map { ["role": $0.role, "text": $0.text, "picks": $0.picks] }
+        }
         guard let data = await send(path: "/worm/ask", method: "POST", json: body) else { return nil }
         return try? JSONDecoder().decode(AskResponse.self, from: data)
     }

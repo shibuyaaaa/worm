@@ -1,17 +1,22 @@
 import SwiftUI
 
-/// The chat with Worm: everything he's found and everything said, oldest at the
-/// top, newest at the bottom like Messages. Each daily batch arrives as a line
-/// from Worm and then its songs; an ask shows as their message, his reply, and
-/// what it brought back. Finds never expire, so this only ever grows.
+/// One of Worm's threads. A dig thread holds a delivery's finds (Worm's line,
+/// then the songs) and the work behind them, with the worm at the bottom while
+/// it's live. An ask thread holds the conversation: their messages, Worm's
+/// replies with his approach and steps, and a card for each page he made.
 struct FindsListView: View {
-    let batches: [DeliveredBatch]
-    /// The words in the chat (see ChatLog); nil shows finds only.
-    var chat: ChatLog? = nil
-    /// This dig's work so far (see WorkLog), shown after everything else.
-    var work: (seeds: ResearchSeeds, digStart: Date)? = nil
-    /// The very last thing in the thread: the worm at work.
+    /// Deliveries shown inline: Worm's line, then their songs.
+    var batches: [DeliveredBatch] = []
+    /// The dig's work (see WorkLog); `end` closes a past dig.
+    var work: (seeds: ResearchSeeds, digStart: Date, end: Date?)? = nil
+    /// Right after the work: the worm at work.
     var footer: AnyView? = nil
+    /// The conversation, in order.
+    var entries: [ChatLog.Entry] = []
+    /// The pages Worm made for asks, by batch id.
+    var pages: [String: DeliveredBatch] = [:]
+    /// Worm is writing a reply here (typing dots).
+    var replying = false
     let playingSongKey: String?
     let ink: Color
     let isSaved: (FoundSong) -> Bool
@@ -19,65 +24,43 @@ struct FindsListView: View {
     let onDelete: (FoundSong) -> Void
     let onTogglePreview: (FoundSong) -> Void
     let onOpenInSpotify: (FoundSong) -> Void
-    /// Make (or open) the Spotify playlist for an asked-for playlist batch.
-    var onPlaylist: (DeliveredBatch) -> Void = { _ in }
-    /// The batch whose playlist is being made right now.
-    var makingPlaylistFor: String? = nil
-    /// Room at the bottom for the floating tab bar.
+    /// Room at the bottom for the composer.
     var bottomInset: CGFloat = 96
-
     /// Open the page Worm made for an ask.
     var onOpenRequest: (DeliveredBatch) -> Void = { _ in }
-
-    /// Where the dig sits: after the last daily batch. What comes after it (asks,
-    /// their pages, replies) is the conversation, below the dig.
-    private var digIndex: Int {
-        (batches.lastIndex { $0.request == nil } ?? -1) + 1
-    }
 
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                ForEach(Array(batches.prefix(digIndex).enumerated()), id: \.element.id) { index, batch in
-                    looseEntries(before: index)
-                    // A daily batch: Worm says what he did, then the songs.
-                    ChatBubble(entry: .init(id: UUID(), role: .worm, text: Self.header(for: batch),
-                                            date: .now, after: nil), ink: ink)
+                ForEach(batches) { batch in
+                    ChatBubble(entry: .init(id: UUID(), role: .worm, text: Self.header(for: batch), date: .now), ink: ink)
                         .padding(.top, 10)
                         .findListRow()
                     songRows(batch)
                 }
 
-                // The dig, kept small: his latest steps, then the worm at work.
                 if let work {
-                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart, shown: 3)
+                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart, end: work.end, shown: 3)
                         .padding(.top, 14)
                         .findListRow()
                 }
                 if let footer { footer.findListRow() }
 
-                // The conversation, below the dig.
-                ForEach(Array(batches.enumerated()).filter { $0.offset >= digIndex }, id: \.element.id) { index, batch in
-                    looseEntries(before: index)
-                    ForEach(chat?.exchange(for: batch.id) ?? []) { entry in
-                        message(entry)
-                    }
-                    if let reply = chat?.exchange(for: batch.id).last(where: { $0.role == .worm }) {
-                        RevealAfterSteps(entry: reply) {
-                            RequestCard(batch: batch, ink: ink) { onOpenRequest(batch) }
-                                .padding(.vertical, 6)
-                        }
-                        .findListRow()
-                    } else {
-                        RequestCard(batch: batch, ink: ink) { onOpenRequest(batch) }
-                            .padding(.vertical, 6)
+                ForEach(entries) { entry in
+                    if entry.role == .worm {
+                        WormReply(entry: entry, ink: ink).findListRow()
+                        if let id = entry.batchID, let page = pages[id] {
+                            RevealAfterSteps(entry: entry) {
+                                RequestCard(batch: page, ink: ink) { onOpenRequest(page) }
+                                    .padding(.vertical, 6)
+                            }
                             .findListRow()
+                        }
+                    } else {
+                        ChatBubble(entry: entry, ink: ink).padding(.top, 8).findListRow()
                     }
                 }
-                ForEach(trailingEntries) { entry in
-                    message(entry)
-                }
-                if chat?.isReplying == true {
+                if replying {
                     HStack {
                         TypingDots(color: ink.opacity(0.5))
                             .padding(.horizontal, 16)
@@ -94,34 +77,17 @@ struct FindsListView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .onAppear { proxy.scrollTo("finds-end", anchor: .bottom) }
             .onChange(of: batches.last?.id) { _, _ in
                 withAnimation(.easeInOut(duration: 0.5)) { proxy.scrollTo("finds-end", anchor: .bottom) }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: chat?.entries.count) { _, _ in
+            .onChange(of: entries.count) { _, _ in
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("finds-end", anchor: .bottom) }
             }
-            .onChange(of: chat?.isReplying) { _, _ in
+            .onChange(of: replying) { _, _ in
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("finds-end", anchor: .bottom) }
             }
-        }
-    }
-
-    /// What was said after the batch before `index` and didn't bring songs back.
-    @ViewBuilder private func looseEntries(before index: Int) -> some View {
-        ForEach(chat?.loose(after: index == 0 ? nil : batches[index - 1].id) ?? []) { entry in
-            message(entry)
-        }
-    }
-
-    /// Their message as a bubble; Worm's reply as his words, his approach and
-    /// his steps (see WormReply).
-    @ViewBuilder private func message(_ entry: ChatLog.Entry) -> some View {
-        if entry.role == .worm {
-            WormReply(entry: entry, ink: ink).findListRow()
-        } else {
-            ChatBubble(entry: entry, ink: ink).padding(.top, 8).findListRow()
         }
     }
 
@@ -146,18 +112,6 @@ struct FindsListView: View {
     }
 
     static func key(_ song: FoundSong) -> String { "\(song.title)|\(song.artist)" }
-
-    /// Entries after the last batch, plus any not placed with a batch (say,
-    /// one whose finds were all swiped away), in the order they were said.
-    private var trailingEntries: [ChatLog.Entry] {
-        guard let chat else { return [] }
-        var placed = Set<UUID>()
-        for (i, batch) in batches.enumerated() {
-            chat.loose(after: i == 0 ? nil : batches[i - 1].id).forEach { placed.insert($0.id) }
-            chat.exchange(for: batch.id).forEach { placed.insert($0.id) }
-        }
-        return chat.entries.filter { !placed.contains($0.id) }
-    }
 
     /// "i've listened to 1,240 songs and found these", from the dig's real count;
     /// the date when a batch doesn't have one.

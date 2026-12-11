@@ -2,12 +2,11 @@ import Foundation
 import Observation
 import UIKit
 
-/// The words in the chat with Worm: what they sent (typed, a photo, a Shazam
-/// match) and what Worm said back. Finds stay in `DigCycleCoordinator.finds`;
-/// the thread weaves the two together. Each entry remembers which batch of
-/// finds was last when it was said (`after`), and a reply that brought songs
-/// back points at that batch (`batchID`), so the thread can be rebuilt in order
-/// from both lists. Kept on the phone; photos are saved beside it.
+/// The words in Worm's threads: what they sent (typed, a photo, a Shazam match)
+/// and what Worm said back. Each ask from the dig opens its own thread, named
+/// by Worm, and follow-ups stay in it. The dig threads (the current one, and
+/// one per past delivery) are built from the finds in `DigCycleCoordinator`;
+/// only ask threads live here. Kept on the phone; photos are saved beside it.
 @MainActor
 @Observable
 final class ChatLog {
@@ -30,20 +29,33 @@ final class ChatLog {
         /// A photo they sent, saved on the phone (file name).
         var photo: String? = nil
         var heard: Heard? = nil
-        /// The batch of finds this reply brought back, if any.
+        /// The batch of finds this reply brought back (its page), if any.
         var batchID: String? = nil
         /// On Worm's reply: how he set out to answer, and what he did.
         var approach: String? = nil
         var steps: [String]? = nil
-        /// The last batch in the thread when this was said (nil: before any).
-        let after: String?
+        /// Kept for entries from before threads; unused now.
+        var after: String? = nil
+        /// The thread it belongs to.
+        var thread: String? = nil
+    }
+
+    /// One conversation that started from an ask.
+    struct Thread: Codable, Identifiable, Hashable {
+        let id: String
+        var title: String
+        let created: Date
+        var updated: Date
     }
 
     private static let key = "worm.chat"
+    private static let threadsKey = "worm.chat.threads"
     private let defaults: UserDefaults
     private(set) var entries: [Entry] = []
-    /// True while Worm is working on their last message (the typing dots).
-    private(set) var isReplying = false
+    /// Newest activity first.
+    private(set) var threads: [Thread] = []
+    /// The thread Worm is working on a reply in (the typing dots), if any.
+    private(set) var replyingIn: String?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -51,45 +63,74 @@ final class ChatLog {
            let saved = try? JSONDecoder().decode([Entry].self, from: data) {
             entries = saved
         }
+        if let data = defaults.data(forKey: Self.threadsKey),
+           let saved = try? JSONDecoder().decode([Thread].self, from: data) {
+            threads = saved
+        }
+        adoptLooseEntries()
+    }
+
+    func entries(in thread: String) -> [Entry] { entries.filter { $0.thread == thread } }
+
+    func isReplying(in thread: String) -> Bool { replyingIn == thread }
+
+    /// A new thread for an ask, titled with what they said until Worm names it.
+    func startThread(_ firstWords: String) -> String {
+        let id = "ask-\(UUID().uuidString)"
+        let title = firstWords.isEmpty ? "a photo" : String(firstWords.prefix(60))
+        threads.insert(Thread(id: id, title: title, created: .now, updated: .now), at: 0)
+        persist()
+        return id
     }
 
     @discardableResult
-    func say(_ text: String, photo: UIImage? = nil, heard: Entry.Heard? = nil, after: String?) -> Entry {
+    func say(_ text: String, photo: UIImage? = nil, heard: Entry.Heard? = nil, in thread: String) -> Entry {
         let entry = Entry(id: UUID(), role: .user, text: text, date: .now,
-                          photo: photo.flatMap(Self.savePhoto), heard: heard, after: after)
+                          photo: photo.flatMap(Self.savePhoto), heard: heard, thread: thread)
         entries.append(entry)
-        isReplying = true
+        replyingIn = thread
+        touch(thread)
         persist()
         return entry
     }
 
-    func reply(_ text: String, emoji: String?, batchID: String?, after: String?,
-               approach: String? = nil, steps: [String]? = nil) {
+    func reply(_ text: String, emoji: String?, batchID: String?, in thread: String,
+               approach: String? = nil, steps: [String]? = nil, title: String? = nil) {
         entries.append(Entry(id: UUID(), role: .worm, text: text, date: .now, emoji: emoji,
-                             batchID: batchID, approach: approach, steps: steps, after: after))
-        isReplying = false
+                             batchID: batchID, approach: approach, steps: steps, thread: thread))
+        if replyingIn == thread { replyingIn = nil }
+        // Worm names the thread from his first reply ("an album for a sunday morning").
+        if let title, !title.isEmpty, let i = threads.firstIndex(where: { $0.id == thread }),
+           entries(in: thread).filter({ $0.role == .worm }).count == 1 {
+            threads[i].title = title
+        }
+        touch(thread)
         persist()
     }
 
-    /// Entries said after `batch` (nil: before any batch) that didn't bring back
-    /// a batch of their own, in order.
-    func loose(after batch: String?) -> [Entry] {
-        entries.filter { $0.after == batch && $0.batchID == nil && !answered($0) }
+    private func touch(_ thread: String) {
+        guard let i = threads.firstIndex(where: { $0.id == thread }) else { return }
+        threads[i].updated = .now
+        threads.sort { $0.updated > $1.updated }
     }
 
-    /// The message and the reply that brought back `batch`.
-    func exchange(for batch: String) -> [Entry] {
-        guard let reply = entries.first(where: { $0.batchID == batch }),
-              let i = entries.firstIndex(of: reply) else { return [] }
-        let ask = entries[..<i].last { $0.role == .user }
-        return [ask, reply].compactMap { $0 }
-    }
-
-    /// A message whose reply brought back a batch: it's shown with that batch.
-    private func answered(_ entry: Entry) -> Bool {
-        guard entry.role == .user, let i = entries.firstIndex(of: entry), i + 1 < entries.count else { return false }
-        let next = entries[i + 1]
-        return next.role == .worm && next.batchID != nil
+    /// Entries from before threads: each of their messages and Worm's reply to it
+    /// becomes a thread of its own.
+    private func adoptLooseEntries() {
+        guard entries.contains(where: { $0.thread == nil }) else { return }
+        var current: String?
+        for i in entries.indices where entries[i].thread == nil {
+            if entries[i].role == .user || current == nil {
+                let id = "ask-\(entries[i].id.uuidString)"
+                let title = entries[i].text.isEmpty ? "a photo" : String(entries[i].text.prefix(60))
+                threads.append(Thread(id: id, title: title, created: entries[i].date, updated: entries[i].date))
+                current = id
+            }
+            entries[i].thread = current
+            if let t = threads.firstIndex(where: { $0.id == current }) { threads[t].updated = entries[i].date }
+        }
+        threads.sort { $0.updated > $1.updated }
+        persist()
     }
 
     // MARK: Photos
@@ -114,6 +155,7 @@ final class ChatLog {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.key) }
+        if let data = try? JSONEncoder().encode(threads) { defaults.set(data, forKey: Self.threadsKey) }
     }
 }
 

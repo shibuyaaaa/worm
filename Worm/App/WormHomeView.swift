@@ -51,6 +51,10 @@ struct WormHomeView: View {
     @State private var homeTab: HomeTab = .worm
     /// The words in the chat with Worm (the finds are in `digCycle`).
     @State private var chat = ChatLog()
+    /// Which of Worm's threads is open. The app opens on the current dig.
+    enum ThreadRef: Hashable { case currentDig, pastDig(String), ask(String) }
+    @State private var openThread: ThreadRef = .currentDig
+    @State private var threadListVisible = false
     /// The page Worm made for an ask, open over the chat (its batch id).
     @State private var openRequestID: String?
     /// The emoji Worm last ate, for the status bar; a new id feeds him again.
@@ -225,7 +229,9 @@ struct WormHomeView: View {
         )
     }
 
-    var body: some View {
+    /// The scene and everything layered over it; `body` adds the lifecycle.
+    /// (Split in two so the compiler can type-check it.)
+    private var homeScene: some View {
         GeometryReader { geo in
             let viewport = stableViewportSize(for: geo.size)
             let W = viewport.width, H = viewport.height
@@ -295,27 +301,11 @@ struct WormHomeView: View {
                         let hasFinds = true
                         VStack(spacing: 0) {
                             if hasFinds {
-                                FindsListView(
-                                    batches: digCycle.finds,
-                                    chat: chat,
-                                    work: (researchSeeds, Date(timeIntervalSinceReferenceDate: digStartRaw > 0 ? digStartRaw : Date().timeIntervalSinceReferenceDate)),
-                                    footer: AnyView(WormStatusBar(ink: ink, paper: paper, wormName: wormDisplayName ?? "worm", meal: meal,
-                                                                  remaining: { digCycle.remaining(at: $0) },
-                                                                  firstFinds: digCycle.isDiggingFirstFinds)),
-                                    playingSongKey: playingSongKey,
-                                    ink: ink,
-                                    isSaved: { memory.isSaved($0) },
-                                    onToggleSave: saveFromFeed,
-                                    onDelete: removeFind,
-                                    onTogglePreview: togglePreview,
-                                    onOpenInSpotify: openInSpotify,
-                                    onPlaylist: playlistAction,
-                                    makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 80 + composerLift,
-                                    onOpenRequest: { openRequestID = $0.id }
-                                )
-                                .background(paper)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                threadHeader
+                                threadView
+                                    .id(openThread)
+                                    .background(paper)
+                                    .transition(.opacity)
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -785,7 +775,7 @@ struct WormHomeView: View {
                             ink: ink,
                             paper: paper,
                             wormName: wormDisplayName ?? "worm",
-                            isBusy: chat.isReplying,
+                            isBusy: { if case .ask(let id) = openThread { return chat.isReplying(in: id) }; return false }(),
                             onSend: { text, photo in sendToWorm(text, photo: photo) },
                             onHeard: { heard in
                                 sendToWorm("find me more like \"\(heard.title)\" by \(heard.artist)", heard: heard)
@@ -799,23 +789,8 @@ struct WormHomeView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .sheet(isPresented: Binding(get: { openRequestID != nil }, set: { if !$0 { openRequestID = nil } })) {
-            if let batch = digCycle.finds.first(where: { $0.id == openRequestID }) {
-                RequestPageView(
-                    batch: batch,
-                    ink: ink,
-                    paper: paper,
-                    playingSongKey: playingSongKey,
-                    isSaved: { memory.isSaved($0) },
-                    onToggleSave: { song in memory.toggleSaved(song); uploadMemory() },
-                    onTogglePreview: togglePreview,
-                    onOpenInSpotify: openInSpotify,
-                    onPlaylist: playlistAction,
-                    makingPlaylist: makingPlaylistFor == batch.id
-                )
-                .presentationDragIndicator(.visible)
-            }
-        }
+        .sheet(isPresented: $threadListVisible) { threadList }
+        .sheet(isPresented: Binding(get: { openRequestID != nil }, set: { if !$0 { openRequestID = nil } })) { requestPage }
         .overlay {
             if showsDiggingSurface, diggingInfoVisible {
                 diggingInfoOverlay
@@ -828,6 +803,10 @@ struct WormHomeView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    var body: some View {
+        homeScene
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification), perform: updateKeyboardHeight)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification), perform: updateKeyboardHeight)
@@ -1958,6 +1937,159 @@ struct WormHomeView: View {
 
     // MARK: - Tabs, saves and memory
 
+    // MARK: - Threads
+
+    /// Deliveries, newest last. The newest lives in the current dig's thread;
+    /// each older one is a past dig of its own.
+    private var dailyBatches: [DeliveredBatch] { digCycle.finds.filter { $0.request == nil } }
+    private var pastDigs: [DeliveredBatch] { Array(dailyBatches.dropLast().reversed()) }
+    private var pagesByID: [String: DeliveredBatch] {
+        Dictionary(digCycle.finds.filter { $0.request != nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// When a past delivery landed, from its date and the delivery time.
+    private func deliveredAt(_ batch: DeliveredBatch) -> Date? {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let day = parser.date(from: String(batch.date.prefix(10))) else { return nil }
+        return Calendar.current.date(bySettingHour: deliveryHour, minute: deliveryMinute, second: 0, of: day)
+    }
+
+    private var threadTitle: String {
+        switch openThread {
+        case .currentDig: return "today's dig"
+        case .pastDig(let id): return "\(FindsListView.label(for: id)) dig"
+        case .ask(let id): return chat.threads.first { $0.id == id }?.title ?? "chat"
+        }
+    }
+
+    /// The open thread's name, and the way to every other thread.
+    private var threadHeader: some View {
+        HStack(spacing: 10) {
+            Button {
+                Haptics.impact(.light)
+                threadListVisible = true
+            } label: {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(ink.opacity(0.75))
+                    .frame(width: 40, height: 40)
+                    .background(ink.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("All threads")
+            Text(threadTitle)
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+            Spacer()
+            if openThread != .currentDig {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { openThread = .currentDig }
+                } label: {
+                    Text("today's dig")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.7))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(ink.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(paper)
+    }
+
+    /// The open thread.
+    @ViewBuilder private var threadView: some View {
+        let common = (playingSongKey, ink)
+        switch openThread {
+        case .currentDig:
+            FindsListView(
+                batches: dailyBatches.suffix(1),
+                work: (researchSeeds, Date(timeIntervalSinceReferenceDate: digStartRaw > 0 ? digStartRaw : Date().timeIntervalSinceReferenceDate), nil),
+                footer: AnyView(WormStatusBar(ink: ink, paper: paper, wormName: wormDisplayName ?? "worm", meal: meal,
+                                              remaining: { digCycle.remaining(at: $0) },
+                                              firstFinds: digCycle.isDiggingFirstFinds)),
+                playingSongKey: common.0, ink: common.1,
+                isSaved: { memory.isSaved($0) }, onToggleSave: saveFromFeed, onDelete: removeFind,
+                onTogglePreview: togglePreview, onOpenInSpotify: openInSpotify,
+                bottomInset: 80 + composerLift
+            )
+        case .pastDig(let id):
+            let batch = dailyBatches.first { $0.id == id }
+            let end = batch.flatMap(deliveredAt)
+            FindsListView(
+                batches: batch.map { [$0] } ?? [],
+                work: end.map { (researchSeeds, $0.addingTimeInterval(-24 * 3600), $0) },
+                playingSongKey: common.0, ink: common.1,
+                isSaved: { memory.isSaved($0) }, onToggleSave: saveFromFeed, onDelete: removeFind,
+                onTogglePreview: togglePreview, onOpenInSpotify: openInSpotify,
+                bottomInset: 80 + composerLift
+            )
+        case .ask(let id):
+            FindsListView(
+                entries: chat.entries(in: id),
+                pages: pagesByID,
+                replying: chat.isReplying(in: id),
+                playingSongKey: common.0, ink: common.1,
+                isSaved: { memory.isSaved($0) }, onToggleSave: saveFromFeed, onDelete: removeFind,
+                onTogglePreview: togglePreview, onOpenInSpotify: openInSpotify,
+                bottomInset: 80 + composerLift,
+                onOpenRequest: { openRequestID = $0.id }
+            )
+        }
+    }
+
+    /// Every thread, opened from the header.
+    private var threadList: some View {
+        ThreadListView(
+            ink: ink,
+            paper: paper,
+            threads: chat.threads,
+            lastLine: { id in chat.entries(in: id).last.map { $0.text.isEmpty ? ($0.heard?.title ?? "a photo") : $0.text } },
+            pastDigs: pastDigs,
+            remaining: { digCycle.remaining(at: $0) },
+            onOpen: { ref in
+                withAnimation(.easeInOut(duration: 0.25)) { openThread = ref }
+                threadListVisible = false
+            }
+        )
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    /// The page Worm made for an ask, over the chat.
+    @ViewBuilder private var requestPage: some View {
+        if let batch = digCycle.finds.first(where: { $0.id == openRequestID }) {
+            RequestPageView(
+                batch: batch,
+                ink: ink,
+                paper: paper,
+                playingSongKey: playingSongKey,
+                isSaved: { memory.isSaved($0) },
+                onToggleSave: { song in memory.toggleSaved(song); uploadMemory() },
+                onTogglePreview: togglePreview,
+                onOpenInSpotify: openInSpotify,
+                onPlaylist: playlistAction,
+                makingPlaylist: makingPlaylistFor == batch.id
+            )
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// The thread so far, for a follow-up: who said what, and what each reply brought back.
+    private func history(of thread: String) -> [WormAPI.AskTurn] {
+        chat.entries(in: thread).map { e in
+            let picks = e.batchID.flatMap { pagesByID[$0] }?.songs.map { "\($0.title) by \($0.artist)" } ?? []
+            let text = e.heard.map { "this song: \($0.title) by \($0.artist)" } ?? e.text
+            return WormAPI.AskTurn(role: e.role == .user ? "user" : "worm", text: text, picks: picks)
+        }
+    }
+
     /// Their music, for Worm's research lines: top artists, songs, albums and
     /// genres from Spotify, plus the artists he's found for them.
     private var researchSeeds: ResearchSeeds {
@@ -1982,16 +2114,27 @@ struct WormHomeView: View {
     /// Worm's typing dots follow, then his reply (and anything he dug up), and
     /// he eats the emoji he picked for it.
     private func sendToWorm(_ text: String, photo: UIImage? = nil, heard: ChatLog.Entry.Heard? = nil) {
-        let after = digCycle.finds.last?.id
+        // From a dig, an ask opens a thread of its own; in an ask's thread, it's a
+        // follow-up that reads the conversation so far.
+        let thread: String
+        let earlier: [WormAPI.AskTurn]
+        if case .ask(let id) = openThread {
+            thread = id
+            earlier = history(of: id)
+        } else {
+            thread = chat.startThread(heard.map { "\($0.title) by \($0.artist)" } ?? text)
+            earlier = []
+            withAnimation(.easeInOut(duration: 0.25)) { openThread = .ask(thread) }
+        }
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-            chat.say(heard == nil ? text : "", photo: photo, heard: heard, after: after)
+            chat.say(heard == nil ? text : "", photo: photo, heard: heard, in: thread)
         }
         Task {
             let jpeg = photo.flatMap { ChatLog.jpeg($0) }
-            let answer = await askWorm(text, photo: jpeg)
+            let answer = await askWorm(text, photo: jpeg, history: earlier)
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                chat.reply(answer.reply, emoji: answer.emoji, batchID: answer.batchID, after: after,
-                           approach: answer.approach, steps: answer.steps)
+                chat.reply(answer.reply, emoji: answer.emoji, batchID: answer.batchID, in: thread,
+                           approach: answer.approach, steps: answer.steps, title: answer.title)
             }
             if let emoji = answer.emoji { meal = (UUID(), emoji) }
         }
@@ -2001,20 +2144,20 @@ struct WormHomeView: View {
     /// tracks, added to the thread under their message (and made into a Spotify
     /// playlist when asked for one); anything else is a note. Every message is
     /// remembered, and feeds the worm.
-    private typealias Answer = (reply: String, emoji: String?, batchID: String?, approach: String?, steps: [String]?)
+    private typealias Answer = (reply: String, emoji: String?, batchID: String?, approach: String?, steps: [String]?, title: String?)
 
-    private func askWorm(_ raw: String, photo: Data? = nil) async -> Answer {
+    private func askWorm(_ raw: String, photo: Data? = nil, history: [WormAPI.AskTurn] = []) async -> Answer {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || photo != nil else { return ("", nil, nil, nil, nil) }
-        guard let response = await WormAPI.ask(text, photo: photo) else {
+        guard !text.isEmpty || photo != nil else { return ("", nil, nil, nil, nil, nil) }
+        guard let response = await WormAPI.ask(text, photo: photo, history: history) else {
             if !text.isEmpty { memory.addNote(text); uploadMemory() }
-            return ("couldn't dig for that right now, but i'll remember it", nil, nil, nil, nil)
+            return ("couldn't dig for that right now, but i'll remember it", nil, nil, nil, nil, nil)
         }
         let said = text.isEmpty ? "a photo: \(response.title)" : text
         guard response.kind != "note" else {
             memory.addNote(said)
             uploadMemory()
-            return (response.reply, response.emoji, nil, response.approach, response.steps)
+            return (response.reply, response.emoji, nil, response.approach, response.steps, response.title)
         }
         memory.addNote(response.kind == "facet" ? "wants to get into: \(said)" : "asked for: \(said)")
         uploadMemory()
@@ -2024,7 +2167,7 @@ struct WormHomeView: View {
                       previewURL: $0.previewUrl, why: $0.why)
         }
         guard !songs.isEmpty else {
-            return ("dug around but nothing new fit that yet. i'll keep it in mind", response.emoji, nil, response.approach, response.steps)
+            return ("dug around but nothing new fit that yet. i'll keep it in mind", response.emoji, nil, response.approach, response.steps, response.title)
         }
         var batchID: String?
         withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
@@ -2037,7 +2180,7 @@ struct WormHomeView: View {
            let batch = digCycle.finds.first(where: { $0.id == batchID }) {
             await makePlaylist(batch)
         }
-        return (response.reply, response.emoji, batchID, response.approach, response.steps)
+        return (response.reply, response.emoji, batchID, response.approach, response.steps, response.title)
     }
 
     /// The playlist button on an asked-for batch: open it if made, else make it
