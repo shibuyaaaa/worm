@@ -289,27 +289,10 @@ struct WormHomeView: View {
                         .transition(.opacity)
                         .zIndex(2)
                     } else if showsDiggingSurface {
-                        // The chat with Worm: what he's doing in one line at the
-                        // top, the conversation and his finds below, and the
-                        // composer floating at the bottom.
+                        // The chat with Worm: the conversation and his finds, with
+                        // the worm and what he's doing sitting on the composer.
                         let hasFinds = !digCycle.finds.isEmpty || !chat.entries.isEmpty
                         VStack(spacing: 0) {
-                            WormStatusBar(
-                                ink: ink,
-                                paper: paper,
-                                wormName: wormDisplayName ?? "worm",
-                                deliveryHour: deliveryHour,
-                                deliveryMinute: deliveryMinute,
-                                digStart: digStartRaw,
-                                override: chat.isReplying ? "reading what you said"
-                                    : digCycle.isDiggingFirstFinds ? "digging up your first finds" : nil,
-                                meal: meal,
-                                onOpenLog: { logSheetVisible = true }
-                            )
-                            Rectangle()
-                                .fill(ink.opacity(0.08))
-                                .frame(height: 0.7)
-
                             if hasFinds {
                                 FindsListView(
                                     batches: digCycle.finds,
@@ -323,14 +306,14 @@ struct WormHomeView: View {
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
                                     makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 84 + composerLift
+                                    bottomInset: 136 + composerLift
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .padding(.bottom, 80 + composerLift)
+                                    .padding(.bottom, 136 + composerLift)
                             }
                         }
                         .frame(width: W, height: H, alignment: .top)
@@ -792,6 +775,20 @@ struct WormHomeView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     if homeTab == .worm {
+                        VStack(spacing: 0) {
+                        WormStatusBar(
+                            ink: ink,
+                            paper: paper,
+                            wormName: wormDisplayName ?? "worm",
+                            deliveryHour: deliveryHour,
+                            deliveryMinute: deliveryMinute,
+                            digStart: digStartRaw,
+                            override: chat.isReplying ? "reading what you said"
+                                : digCycle.isDiggingFirstFinds ? "digging up your first finds" : nil,
+                            meal: meal,
+                            onOpenLog: { logSheetVisible = true }
+                        )
+                        .background(paper.opacity(0.96))
                         ChatComposer(
                             ink: ink,
                             paper: paper,
@@ -803,6 +800,7 @@ struct WormHomeView: View {
                             },
                             onSaved: { withAnimation(.easeInOut(duration: 0.25)) { homeTab = .saved } }
                         )
+                        }
                     }
                 }
                 .offset(y: -composerLift)
