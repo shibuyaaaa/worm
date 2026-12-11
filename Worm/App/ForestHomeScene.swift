@@ -31,52 +31,51 @@ struct ForestHomeScene: View {
     }
 }
 
-/// Resolves the habitat in authored depth order. Every plate keeps its final
-/// geometry throughout; this is a layered dissolve, never a growth effect.
+/// Drops the habitat into the room: the sky fades up while the ground and the
+/// two trees fall into place nearly together, overshooting a touch when the
+/// build is driven by a bouncy spring. Every plate keeps its final geometry;
+/// only its offset moves.
 struct ForestHomeBackdrop: View {
     let buildProgress: CGFloat
 
     var body: some View {
-        let atmosphere = forestPhase(buildProgress, from: 0, to: 0.27)
-        let ground = forestPhase(buildProgress, from: 0.14, to: 0.52)
-        let leftTree = forestPhase(buildProgress, from: 0.28, to: 0.72)
-        let rightTree = forestPhase(buildProgress, from: 0.36, to: 0.80)
+        let atmosphere = forestPhase(buildProgress, from: 0, to: 0.4)
+        let ground = forestDrop(buildProgress, from: 0.0, to: 0.7)
+        let leftTree = forestDrop(buildProgress, from: 0.08, to: 0.8)
+        let rightTree = forestDrop(buildProgress, from: 0.14, to: 0.86)
 
         ZStack {
             ForestHomeScene(layer: .atmosphere)
                 .opacity(atmosphere)
-                .blur(radius: 2.5 * (1 - atmosphere))
 
             ForestHomeScene(layer: .trees)
                 .mask(ForestTreeSideMask(side: .left))
-                .offset(x: -9 * (1 - leftTree))
-                .blur(radius: 1.4 * (1 - leftTree))
-                .opacity(leftTree)
+                .offset(y: -90 * (1 - leftTree))
+                .opacity(min(1, leftTree * 3))
 
             ForestHomeScene(layer: .trees)
                 .mask(ForestTreeSideMask(side: .right))
-                .offset(x: 9 * (1 - rightTree))
-                .blur(radius: 1.4 * (1 - rightTree))
-                .opacity(rightTree)
+                .offset(y: -90 * (1 - rightTree))
+                .opacity(min(1, rightTree * 3))
 
             ForestHomeScene(layer: .ground)
-                .blur(radius: 1.8 * (1 - ground))
-                .opacity(ground)
+                .offset(y: -50 * (1 - ground))
+                .opacity(min(1, ground * 3))
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// Near detail resolves last without changing scale or position.
+/// Near detail drops in last, just behind the trees.
 struct ForestHomeForeground: View {
     let buildProgress: CGFloat
 
     var body: some View {
-        let foreground = forestPhase(buildProgress, from: 0.64, to: 1)
+        let foreground = forestDrop(buildProgress, from: 0.2, to: 1)
         ForestHomeScene(layer: .foreground)
-            .blur(radius: 1.2 * (1 - foreground))
-            .opacity(foreground)
+            .offset(y: -70 * (1 - foreground))
+            .opacity(min(1, foreground * 3))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -100,6 +99,13 @@ private struct ForestTreeSideMask: Shape {
         ))
         return path
     }
+}
+
+/// Like `forestPhase`, but past the end it keeps going instead of stopping at
+/// 1, so a spring's overshoot reads as the plate landing and settling.
+private func forestDrop(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+    let x = max((value - start) / (end - start), 0)
+    return x < 1 ? x * x * (3 - 2 * x) : x
 }
 
 private func forestPhase(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
