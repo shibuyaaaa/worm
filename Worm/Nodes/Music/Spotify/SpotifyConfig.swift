@@ -45,6 +45,8 @@ struct SpotifyAppConfiguration: Equatable {
         // Playlists
         "playlist-read-private",
         "playlist-read-collaborative",
+        // Worm makes playlists you ask it for ("+"), kept private in your library.
+        "playlist-modify-private",
     ]
 
     var callbackScheme: String? {

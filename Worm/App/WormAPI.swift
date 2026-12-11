@@ -123,6 +123,11 @@ enum WormAPI {
         let evidence: [String]
         let confidence: Double?
         let assayScore: Double?
+        let because: String?
+        let forYou: String?
+        let lineage: String?
+        let facetName: String?
+        let blurb: String?
     }
     struct TodayResponse: Codable {
         let ready: Bool
@@ -130,11 +135,14 @@ enum WormAPI {
         let deliveryHour: Int?
         let deliveryMinute: Int?
         let recommendations: [TodayRec]
+        /// Distinct songs the dig went through to find this batch.
+        var songsConsidered: Int? = nil
     }
     struct DigRunResponse: Codable {
         let ok: Bool?
         let cycleDate: String?
         let recommendations: [TodayRec]?
+        var songsConsidered: Int? = nil
     }
     struct Insight: Codable {
         let id: Int
@@ -182,9 +190,13 @@ enum WormAPI {
     }
 
     /// Fill the upcoming reveal slot now (setup/manual); returns the run's cycle
-    /// date + picks so the caller knows when to reveal them.
-    static func triggerDig() async -> DigRunResponse? {
-        guard let data = await send(path: "/worm/dig/run", method: "POST", json: ["deviceId": deviceID]) else { return nil }
+    /// date + picks so the caller knows when to reveal them. `slot: "latest"`
+    /// fills the most recent delivery that already passed instead: a new user's
+    /// first finds, shown right away without using up the upcoming slot.
+    static func triggerDig(slot: String? = nil) async -> DigRunResponse? {
+        var body: [String: Any] = ["deviceId": deviceID]
+        if let slot { body["slot"] = slot }
+        guard let data = await send(path: "/worm/dig/run", method: "POST", json: body) else { return nil }
         return try? JSONDecoder().decode(DigRunResponse.self, from: data)
     }
 
@@ -198,6 +210,99 @@ enum WormAPI {
     static func fetchInsights(limit: Int = 50) async -> [Insight] {
         guard let data = await send(path: "/worm/insights?deviceId=\(deviceID)&limit=\(limit)", method: "GET", json: nil) else { return [] }
         return (try? JSONDecoder().decode(InsightsResponse.self, from: data))?.insights ?? []
+    }
+
+    // MARK: Progress
+
+    /// How many songs Worm has gone through for them: the dig in progress and the
+    /// total across every dig.
+    struct Progress: Codable {
+        let digging: Bool
+        let tracksSeenNow: Int?
+        let totalTracksSeen: Int
+    }
+
+    static func fetchProgress() async -> Progress? {
+        guard let data = await send(path: "/worm/progress?deviceId=\(deviceID)", method: "GET", json: nil) else { return nil }
+        return try? JSONDecoder().decode(Progress.self, from: data)
+    }
+
+    // MARK: Ask ("+")
+
+    /// What they typed into "+", read by the server: a playlist request, a "find
+    /// me" request (both answered with real catalog tracks), or a note.
+    struct AskTrack: Codable {
+        let title: String
+        let artist: String
+        let album: String?
+        let spotifyId: String
+        let spotifyUrl: String?
+        let previewUrl: String?
+        let artworkUrl: String?
+        let why: String
+    }
+    struct AskResponse: Codable {
+        let kind: String        // "playlist" | "find" | "note"
+        let title: String
+        let reply: String
+        let tracks: [AskTrack]
+    }
+
+    static func ask(_ text: String) async -> AskResponse? {
+        guard let data = await send(path: "/worm/ask", method: "POST", json: ["deviceId": deviceID, "text": text]) else { return nil }
+        return try? JSONDecoder().decode(AskResponse.self, from: data)
+    }
+
+    // MARK: Glance
+
+    /// Worm's first impression of a fresh Spotify connect: their musical aesthetic
+    /// in a line, the sides of their taste it can already see (each a facet, named,
+    /// with a few of their own artists as proof), then what they'd walk out of.
+    /// Written server-side from the top lists alone; nil on any failure so the
+    /// caller can fall back.
+    struct Glance: Decodable {
+        struct Side: Decodable, Hashable { let name: String; let line: String; let artists: [String] }
+        let aesthetic: String
+        /// Their aesthetic in three words ("hushed", "nocturnal", "unhurried").
+        let words: [String]
+        let sides: [Side]
+        let walkOut: String?
+
+        enum CodingKeys: String, CodingKey { case aesthetic, words, sides, walkOut }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            aesthetic = try c.decode(String.self, forKey: .aesthetic)
+            words = (try? c.decodeIfPresent([String].self, forKey: .words)) ?? []
+            sides = (try? c.decodeIfPresent([Side].self, forKey: .sides)) ?? []
+            walkOut = try c.decodeIfPresent(String.self, forKey: .walkOut)
+        }
+
+        /// What Worm told them, as the "glance" profile slice: picks are explained
+        /// against it, and the server's facets keep the side names it used.
+        var summary: String {
+            var out = "their aesthetic: \(aesthetic)"
+            if !words.isEmpty { out += " (\(words.joined(separator: ", ")))" }
+            if !sides.isEmpty {
+                out += "\nthe sides of their taste worm named: "
+                    + sides.map { "\($0.name) (\($0.line); \($0.artists.joined(separator: ", ")))" }.joined(separator: "; ")
+            }
+            if let walkOut { out += "\nwhat they'd walk out of: \(walkOut)" }
+            return out
+        }
+    }
+
+    static func glance(_ lists: SpotifyMusicNode.GlanceLists) async -> Glance? {
+        let artist = { (a: SpotifyArtist) -> [String: Any] in ["name": a.name, "genres": Array((a.genres ?? []).prefix(3))] }
+        let track = { (t: SpotifyTrack) -> [String: Any] in ["name": t.name, "artist": t.artists.first?.name ?? ""] }
+        let body: [String: Any] = [
+            "deviceId": deviceID,
+            "artistsRecent": lists.artistsRecent.prefix(25).map(artist),
+            "artistsAlways": lists.artistsAlways.prefix(25).map(artist),
+            "tracksRecent": lists.tracksRecent.prefix(25).map(track),
+            "tracksAlways": lists.tracksAlways.prefix(25).map(track),
+        ]
+        guard let data = await send(path: "/worm/glance", method: "POST", json: body) else { return nil }
+        return try? JSONDecoder().decode(Glance.self, from: data)
     }
 
     // MARK: Transport

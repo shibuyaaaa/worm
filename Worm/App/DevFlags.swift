@@ -42,4 +42,30 @@ enum DevFlags {
         defaults.removeObject(forKey: NodeProgression.deliveryHourKey)
         defaults.removeObject(forKey: NodeProgression.deliveryMinuteKey)
     }
+
+    /// Worm's first impression from onboarding, kept so the server can explain
+    /// picks against it (sent as the "glance" profile slice).
+    static let glanceKey = "worm.glance"
+
+    /// Dev only: empty the finds list so the next launch digs first finds again
+    /// (and re-reads their explanations). Finds otherwise never expire.
+    static func clearFinds() {
+        for key in ["worm.finds", "worm.finds.gone", "worm.finds.firstDone", "worm.lastRevealedDate"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// Everything `resetOnboarding()` clears, plus the dig state home keeps, so the
+    /// app opens exactly like a first launch: onboarding (with a real Spotify
+    /// connect), the delivery-time step, then a fresh dig. Node snapshots and
+    /// tokens stay; onboarding forces a real OAuth pass anyway.
+    @MainActor
+    static func restartFirstRun() {
+        resetOnboarding()
+        let defaults = UserDefaults.standard
+        for key in ["worm.digRecs", "worm.digRevealDate", "worm.lastRevealedDate", "worm.digStartedAt",
+                    NodeProgression.deliveryTestDeadlineKey] {
+            defaults.removeObject(forKey: key)
+        }
+    }
 }

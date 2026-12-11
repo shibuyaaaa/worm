@@ -43,6 +43,18 @@ struct WormHomeView: View {
     @State private var deliveryFlow: DeliveryFlowStep?
     /// Owns persisted picks, the deadline, and the backend dig synchronization.
     @State private var digCycle = DigCycleCoordinator()
+    /// Notes to Worm, saved tracks and removed finds (sent as the "memory" slice).
+    @State private var memory = WormMemory()
+    /// The digging screen's two views: Worm working + finds, or saved tracks.
+    @State private var homeTab: HomeTab = .worm
+    @State private var noteSheetVisible = false
+    /// The "saved" acknowledgement that pops above the tab bar.
+    @State private var savedToastVisible = false
+    @State private var savedToastTask: Task<Void, Never>?
+    /// The asked-for playlist batch being turned into a Spotify playlist.
+    @State private var makingPlaylistFor: String?
+    /// Songs Worm has gone through for them, across every dig (server-counted).
+    @State private var songsListened: Int?
     /// Shared with `DiggingLogView` — clearing it starts a fresh dig cycle.
     @AppStorage("worm.digStartedAt") private var digStartRaw: Double = 0
     @Environment(\.scenePhase) private var scenePhase
@@ -133,6 +145,7 @@ struct WormHomeView: View {
     private enum MorselPhase { case offscreen, hovering, fed, gone }
     private enum NamingStep { case intro, entry }
     private enum DeliveryFlowStep { case picker, notify, done, resolving, waiting, arrived }
+    private enum HomeTab { case worm, saved }
 
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
     private let ink = Color.black
@@ -198,10 +211,7 @@ struct WormHomeView: View {
                 : previewsDiggingState
                 ? .waiting
                 : (!DevFlags.dailyFoodJourneyEnabled && hasNamedWorm && hasChosenDelivery
-                    ? (restoredDigCycle.hasReadyReveal(
-                        deliveryHour: UserDefaults.standard.integer(forKey: deliveryHourKey),
-                        deliveryMinute: UserDefaults.standard.integer(forKey: deliveryMinuteKey)
-                    ) ? .arrived : .resolving)
+                    ? .resolving   // resolving delivers any due batch into the finds
                     : nil)
         )
     }
@@ -250,17 +260,62 @@ struct WormHomeView: View {
                     .allowsHitTesting(!showsDiggingSurface)
                     .animation(.easeInOut(duration: 0.5), value: showsDiggingSurface)
 
-                    // The living digging log — the waiting-screen background.
-                    if showsDiggingSurface {
-                        DiggingLogView(
-                            deliveryHour: deliveryHour,
-                            deliveryMinute: deliveryMinute,
-                            previewFast: previewsDiggingState,
-                            onHeaderUnderlapChange: { waitingHeaderHasUnderlap = $0 }
+                    // The waiting screen: Worm working at the top (the living
+                    // digging log, a fixed-height window), and everything he's
+                    // found below it.
+                    if showsDiggingSurface, homeTab == .saved {
+                        SavedListView(
+                            songs: memory.saved,
+                            playingSongKey: playingSongKey,
+                            ink: ink,
+                            onUnsave: { song in withAnimation { memory.unsave(song) }; uploadMemory() },
+                            onTogglePreview: togglePreview,
+                            onOpenInSpotify: openInSpotify
                         )
-                            .transition(.opacity)
-                            .zIndex(2)
+                        .padding(.top, 16)
+                        .frame(width: W, height: H, alignment: .top)
+                        .background(paper)
+                        .transition(.opacity)
+                        .zIndex(2)
+                    } else if showsDiggingSurface {
+                        let hasFinds = !digCycle.finds.isEmpty
+                        VStack(spacing: 0) {
+                            DiggingLogView(
+                                deliveryHour: deliveryHour,
+                                deliveryMinute: deliveryMinute,
+                                previewFast: previewsDiggingState,
+                                onHeaderUnderlapChange: { waitingHeaderHasUnderlap = $0 }
+                            )
+                            .frame(height: min(360, H * 0.42))
 
+                            if hasFinds {
+                                Rectangle()
+                                    .fill(ink.opacity(0.12))
+                                    .frame(height: 0.7)
+                                FindsListView(
+                                    batches: digCycle.finds,
+                                    playingSongKey: playingSongKey,
+                                    ink: ink,
+                                    isSaved: { memory.isSaved($0) },
+                                    onToggleSave: saveFromFeed,
+                                    onDelete: removeFind,
+                                    onTogglePreview: togglePreview,
+                                    onOpenInSpotify: openInSpotify,
+                                    onPlaylist: playlistAction,
+                                    makingPlaylistFor: makingPlaylistFor
+                                )
+                                .background(paper)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            } else {
+                                noFindsYet
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .padding(.bottom, 80)
+                            }
+                        }
+                        .frame(width: W, height: H, alignment: .top)
+                        .animation(.spring(response: 0.6, dampingFraction: 0.86), value: hasFinds)
+                        .transition(.opacity)
+                        .zIndex(2)
                     }
 
                     if DevFlags.sceneEnabled {
@@ -621,10 +676,9 @@ struct WormHomeView: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .overlay(alignment: .top) {
-            if showsDiggingSurface, !diggingInfoVisible, !digInitializationVisible {
-                waitingHeader
-                    .transition(.opacity)
-            } else if DevFlags.dailyFoodJourneyEnabled,
+            // The digging screen has no top header: the countdown lives in the
+            // empty state (noFindsYet), and the log starts at the top.
+            if DevFlags.dailyFoodJourneyEnabled, !showsDiggingSurface,
                !isNamingFlowActive, !namingHandoffVisible, homeControlsVisible {
                 Group {
                     if progression.isBasePhase {
@@ -655,28 +709,6 @@ struct WormHomeView: View {
                 .allowsHitTesting(homeChromeVisible)
             }
         }
-        .overlay(alignment: .topLeading) {
-            if showsDiggingSurface, !diggingInfoVisible {
-                Button {
-                    Haptics.impact(.light)
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        diggingInfoVisible = true
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.88))
-                        .frame(width: 32, height: 32)
-                        .background(ink.opacity(0.10), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("About digging")
-                .padding(.leading, 19)
-                .padding(.top, 9)
-                .transition(.opacity)
-                .zIndex(12)
-            }
-        }
         .overlay(alignment: .topTrailing) {
             if homeControlsVisible, !isNamingFlowActive, !namingHandoffVisible, !diggingInfoVisible, !digInitializationVisible {
                 // Intentionally invisible: double-tap the top-right corner to open
@@ -705,6 +737,23 @@ struct WormHomeView: View {
                     .transition(.bottomFlip)
                     .animation(.spring(response: 0.55, dampingFraction: 0.78), value: namingButtonVisible)
             }
+        }
+        .overlay(alignment: .bottom) {
+            if showsDiggingSurface, !diggingInfoVisible, !digInitializationVisible {
+                VStack(spacing: 10) {
+                    if savedToastVisible {
+                        savedToast
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    homeTabBar
+                }
+                .padding(.bottom, 10)
+                .animation(.spring(response: 0.4, dampingFraction: 0.82), value: savedToastVisible)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: $noteSheetVisible) {
+            WormNoteSheet(memory: memory, ink: ink, paper: paper, wormName: wormDisplayName ?? "worm", onSend: askWorm)
         }
         .overlay {
             if showsDiggingSurface, diggingInfoVisible {
@@ -1569,8 +1618,24 @@ struct WormHomeView: View {
             syncFromBackend()
             return
         }
-        Haptics.success()
-        withAnimation(.easeInOut(duration: 0.7)) { deliveryFlow = .arrived }
+        deliverReadyBatch()
+    }
+
+    /// The due batch joins the permanent finds under the log, and Worm goes
+    /// straight on to the next dig: no separate reveal screen, nothing expires.
+    private func deliverReadyBatch() {
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+            if digCycle.archiveCurrentBatch() != nil { Haptics.success() }
+        }
+        deliveryTestDeadlineRaw = 0
+        digCycle.markRevealed()
+        digCycle.reset(input: digCycleInput, testDeadline: 0)
+        ensureDailyDigScheduled()
+        if deliveryFlow == .waiting {
+            beginDigCycle()
+        } else {
+            withAnimation(.easeInOut(duration: 0.5)) { deliveryFlow = .waiting }
+        }
     }
 
     /// Dismiss the reveal and wait for the next slot: clear the shown batch + test
@@ -1768,6 +1833,215 @@ struct WormHomeView: View {
         }
     }
 
+    // MARK: - No finds yet
+
+    /// Before anything's been found: when the next finds land, and the real count
+    /// of songs Worm has gone through so far, ticking up while it digs.
+    private var noFindsYet: some View {
+        VStack(spacing: 18) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                VStack(spacing: 6) {
+                    Text(digCycle.isDiggingFirstFinds ? "first finds" : "next finds in")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.45))
+                    Text(digCycle.isDiggingFirstFinds ? "any minute now" : diggingCountdownString(at: context.date))
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ink)
+                        .contentTransition(.numericText(countsDown: true))
+                }
+            }
+
+            if let songsListened, songsListened > 0 {
+                VStack(spacing: 4) {
+                    Text(songsListened.formatted(.number.grouping(.automatic)))
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ink)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.6), value: songsListened)
+                    Text("songs listened to so far")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.45))
+                }
+                .transition(.opacity)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .task { await pollSongsListened() }
+    }
+
+    /// Ask the server for the running count every few seconds while this shows.
+    private func pollSongsListened() async {
+        while !Task.isCancelled {
+            if let progress = await WormAPI.fetchProgress() {
+                withAnimation { songsListened = progress.totalTracksSeen }
+            }
+            try? await Task.sleep(for: .seconds(digCycle.isDiggingFirstFinds ? 3 : 10))
+        }
+    }
+
+    // MARK: - Tabs, saves and memory
+
+    /// worm · saved · +
+    private var homeTabBar: some View {
+        HStack(spacing: 4) {
+            tabButton(wormDisplayName ?? "worm", tab: .worm)
+            tabButton("saved", tab: .saved)
+            Button {
+                Haptics.impact(.light)
+                noteSheetVisible = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(ink)
+                    .frame(width: 44, height: 40)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tell \(wormDisplayName ?? "worm") something")
+        }
+        .padding(4)
+        .liquidGlass(in: Capsule())
+    }
+
+    private func tabButton(_ title: String, tab: HomeTab) -> some View {
+        let selected = homeTab == tab
+        return Button {
+            guard !selected else { return }
+            Haptics.impact(.light)
+            withAnimation(.easeInOut(duration: 0.25)) { homeTab = tab }
+        } label: {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(selected ? paper : ink.opacity(0.7))
+                .padding(.horizontal, 18)
+                .frame(height: 40)
+                .background(selected ? ink : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// "+": the server reads it. A playlist or "find me" ask comes back as real
+    /// tracks, added under the ask at the bottom of the finds (and made into a
+    /// Spotify playlist when asked for one); anything else is a note. Every ask is
+    /// remembered. Returns Worm's reply for the sheet.
+    private func askWorm(_ raw: String) async -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        guard let response = await WormAPI.ask(text) else {
+            memory.addNote(text)
+            uploadMemory()
+            return "couldn't dig for that right now, but i'll remember it"
+        }
+        guard response.kind != "note" else {
+            memory.addNote(text)
+            uploadMemory()
+            return response.reply
+        }
+        memory.addNote("asked for: \(text)")
+        uploadMemory()
+        let songs = response.tracks.map {
+            FoundSong(title: $0.title, artist: $0.artist, artwork: $0.artworkUrl,
+                      spotifyURL: $0.spotifyUrl ?? "https://open.spotify.com/track/\($0.spotifyId)",
+                      previewURL: $0.previewUrl, why: $0.why)
+        }
+        guard !songs.isEmpty else { return "dug around but nothing new fit that yet. i'll keep it in mind" }
+        var batchID: String?
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+            batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, songs: songs)
+            homeTab = .worm
+        }
+        if response.kind == "playlist", let batchID, spotify.canCreatePlaylists,
+           let batch = digCycle.finds.first(where: { $0.id == batchID }) {
+            await makePlaylist(batch)
+        }
+        return response.reply
+    }
+
+    /// The playlist button on an asked-for batch: open it if made, else make it
+    /// (reconnecting Spotify first if the sign-in predates playlist permission).
+    private func playlistAction(_ batch: DeliveredBatch) {
+        if let raw = batch.playlistURL, let url = URL(string: raw) {
+            UIApplication.shared.open(url)
+            return
+        }
+        Task {
+            if !spotify.canCreatePlaylists { await spotify.reconnectForNewPermissions() }
+            guard spotify.canCreatePlaylists else { return }
+            await makePlaylist(batch)
+        }
+    }
+
+    private func makePlaylist(_ batch: DeliveredBatch) async {
+        let ids = batch.songs.compactMap { $0.spotifyURL.flatMap(URL.init(string:))?.lastPathComponent }
+        guard !ids.isEmpty else { return }
+        makingPlaylistFor = batch.id
+        defer { makingPlaylistFor = nil }
+        if let url = try? await spotify.createPlaylist(name: batch.request ?? "worm", description: "dug up by worm", trackIDs: ids) {
+            digCycle.setPlaylistURL(url, forBatch: batch.id)
+            Haptics.success()
+        }
+    }
+
+    /// Hearted in the feed: it moves to saved. It leaves the feed (not as a miss)
+    /// and a short "saved" note pops above the tab bar; tapping it opens saved.
+    private func saveFromFeed(_ song: FoundSong) {
+        if !memory.isSaved(song) { memory.toggleSaved(song) }
+        Haptics.success()
+        withAnimation(.easeInOut(duration: 0.35)) { digCycle.removeFind(song) }
+        uploadMemory()
+        savedToastTask?.cancel()
+        savedToastVisible = true
+        savedToastTask = Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { savedToastVisible = false }
+        }
+    }
+
+    private var savedToast: some View {
+        Button {
+            savedToastTask?.cancel()
+            savedToastVisible = false
+            withAnimation(.easeInOut(duration: 0.25)) { homeTab = .saved }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "heart.fill")
+                    .foregroundStyle(Color(red: 0.86, green: 0.2, blue: 0.27))
+                Text("saved. it's in your saved tab")
+                    .foregroundStyle(ink)
+            }
+            .font(.system(size: 14, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .liquidGlass(in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Saved. Open saved")
+    }
+
+    /// Swiped away: off the list for good, and remembered as a miss.
+    private func removeFind(_ song: FoundSong) {
+        if playingSongKey == songKey(song) {
+            previewPlayer?.pause()
+            playingSongKey = nil
+        }
+        withAnimation { digCycle.removeFind(song) }
+        memory.recordRemoved(song)
+        uploadMemory()
+    }
+
+    /// Send the profile, memory included, without waiting for the next sync.
+    private func uploadMemory() {
+        guard !isDeliveryTimeDemo, previewArrivalSongs == nil else { return }
+        let input = digCycleInput
+        Task {
+            await WormAPI.putProfile(deliveryHour: input.deliveryHour, deliveryMinute: input.deliveryMinute,
+                                     wormName: input.wormName, nodes: input.nodes, textSlices: input.textSlices)
+        }
+    }
+
     private func togglePreview(for song: FoundSong) {
         let key = songKey(song)
         if playingSongKey == key {
@@ -1797,9 +2071,15 @@ struct WormHomeView: View {
 
     private var digCycleInput: DigCycleSyncInput {
         let context = brainInputs.context(read: profile.read, insights: profile.insights)
-        let textSlices = context.populatedSlices
+        var textSlices = context.populatedSlices
             .filter { !$0.summary.isEmpty }
             .map { WormAPI.TextSlice(node: $0.nodeID.rawValue, summary: $0.summary) }
+        if let glance = UserDefaults.standard.string(forKey: DevFlags.glanceKey), !glance.isEmpty {
+            textSlices.append(WormAPI.TextSlice(node: "glance", summary: glance))
+        }
+        if let remembered = memory.slice {
+            textSlices.append(remembered)
+        }
         return DigCycleSyncInput(
             deliveryHour: deliveryHour,
             deliveryMinute: deliveryMinute,
@@ -1853,8 +2133,7 @@ struct WormHomeView: View {
                 deliveryMinute: deliveryMinute,
                 testDeadline: testDeadline
             ) {
-                Haptics.success()
-                withAnimation(.easeInOut(duration: 0.5)) { deliveryFlow = .arrived }
+                deliverReadyBatch()
             } else {
                 withAnimation(.easeInOut(duration: 0.35)) { deliveryFlow = .waiting }
             }
@@ -1864,8 +2143,32 @@ struct WormHomeView: View {
     private func beginDigCycle() {
         guard !DevFlags.dailyFoodJourneyEnabled, hasChosenDeliveryTime else { return }
         if digStartRaw == 0 { digStartRaw = Date().timeIntervalSinceReferenceDate }
+        // Anything they've saved or removed stays out of the feed for good.
+        digCycle.forget(memory.goneKeys)
         digCycle.beginWaiting(input: digCycleInput, testDeadline: deliveryTestDeadlineRaw)
-        if !isDeliveryTimeDemo { syncFromBackend() }
+        guard !isDeliveryTimeDemo else { return }
+        if digCycle.finds.isEmpty, !digCycle.firstFindsDone, previewArrivalSongs == nil, !previewsDiggingState {
+            digFirstFinds()
+        } else {
+            syncFromBackend()
+        }
+    }
+
+    /// No finds yet: dig now and show the result the moment it lands, under the
+    /// log, instead of making a new user wait for their first delivery time.
+    /// Then the normal cycle takes over for the upcoming delivery.
+    private func digFirstFinds() {
+        let input = digCycleInput
+        Task {
+            if let run = await digCycle.digFirstFinds(input: input) {
+                await MainActor.run {
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+                        if digCycle.archiveFirstFinds(run) != nil { Haptics.success() }
+                    }
+                }
+            }
+            await MainActor.run { syncFromBackend() }
+        }
     }
 
     private func forceRevealTodayNow() {
@@ -1880,8 +2183,7 @@ struct WormHomeView: View {
                     withAnimation(.easeInOut(duration: 0.3)) { deliveryFlow = .waiting }
                     return
                 }
-                Haptics.success()
-                withAnimation(.easeInOut(duration: 0.6)) { deliveryFlow = .arrived }
+                deliverReadyBatch()
             }
         }
     }
@@ -1901,8 +2203,7 @@ struct WormHomeView: View {
             deliveryMinute: deliveryMinute,
             testDeadline: deliveryTestDeadlineRaw
         ) {
-            Haptics.success()
-            withAnimation(.easeInOut(duration: 0.5)) { deliveryFlow = .arrived }
+            deliverReadyBatch()
         } else {
             withAnimation(.easeInOut(duration: 0.25)) { deliveryFlow = .resolving }
             resolveDailyCycleOnEntryIfNeeded()

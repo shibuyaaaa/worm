@@ -85,3 +85,7 @@ Icon?
 *.log
 timeline.xctimeline
 playground.xcworkspace
+
+# Local media (worm animation exports)
+/worm.m4v
+/worm.gif

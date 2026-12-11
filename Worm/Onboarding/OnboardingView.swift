@@ -28,6 +28,12 @@ struct OnboardingView: View {
     /// The white "Let's go" landing once the screen has gone black.
     @State private var showLetsGo = false
     @State private var revealed: [Insight] = []
+    /// Worm's first impression (the glance), revealed a beat at a time: their
+    /// aesthetic, the sides of them it can see, what
+    /// they'd walk out of. `glanceFaces` maps their artists to photos.
+    @State private var glance: WormAPI.Glance?
+    @State private var glanceBeats = 0
+    @State private var glanceFaces: [String: URL] = [:]
     @State private var revealedIDs: Set<String> = []
     @State private var canContinue = false
     @State private var isConnecting = false
@@ -420,7 +426,10 @@ struct OnboardingView: View {
                 Spacer(minLength: 34)
 
                 ZStack {
-                    if let insight = revealed.first {
+                    if let glance, glanceBeats > 0 {
+                        GlanceReveal(glance: glance, beats: glanceBeats, faces: glanceFaces, ink: ink)
+                            .transition(.opacity)
+                    } else if let insight = revealed.first {
                         FirstInsightReveal(insight: insight, ink: ink)
                             .transition(.scale(scale: 0.96).combined(with: .opacity))
                     } else {
@@ -432,7 +441,7 @@ struct OnboardingView: View {
 
                 if canContinue {
                     Button(action: finish) {
-                        Text(revealed.isEmpty ? "Keep digging" : "That's me.")
+                        Text(revealed.isEmpty && glance == nil ? "Keep digging" : "That's me.")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(paper)
                             .frame(maxWidth: .infinity)
@@ -451,7 +460,7 @@ struct OnboardingView: View {
 
     /// True only while waiting on the very first insight (the dots phase).
     private var isLoadingFirstInsight: Bool {
-        phase == .working && revealed.isEmpty
+        phase == .working && revealed.isEmpty && glanceBeats == 0
     }
 
     /// Soft, rolling taps in time with the dig animation. Stops the instant the
@@ -576,6 +585,8 @@ struct OnboardingView: View {
         try? await Task.sleep(for: .seconds(0.35))
         revealed = []
         revealedIDs = []
+        glance = nil
+        glanceBeats = 0
         canContinue = false
         phase = .working
     }
@@ -599,16 +610,45 @@ struct OnboardingView: View {
                 source: .spotify
             ))
             try? await Task.sleep(for: .seconds(1.1))
+        } else if let glance = await fetchGlance() {
+            await revealGlance(glance)
         } else if let insight = await FirstInsightPipeline.runSpotifyFirstInsight(
             spotify: spotify,
             profile: profile,
             selfie: selfie
         ) {
+            // The glance couldn't be written (offline, server down): fall back
+            // to the on-device first insight.
             reveal(insight)
             try? await Task.sleep(for: .seconds(1.1))
         }
 
         withAnimation(.easeOut(duration: 0.4)) { canContinue = true }
+    }
+
+    /// The fast first payoff: four top lists straight from Spotify (one parallel
+    /// round trip), then the server writes Worm's first impression from them.
+    /// The full sync starts once the lists are in, so it doesn't compete with
+    /// them, and runs on in the background.
+    private func fetchGlance() async -> WormAPI.Glance? {
+        guard let lists = await spotify.fetchGlanceLists() else { return nil }
+        _ = Task { await spotify.syncEverything() }
+        profile.ingest([BrainSliceBuilder.selfieSlice(from: selfie)])
+        glanceFaces = GlanceReveal.faces(from: lists)
+        let glance = await WormAPI.glance(lists)
+        if let glance {
+            UserDefaults.standard.set(glance.summary, forKey: DevFlags.glanceKey)
+        }
+        return glance
+    }
+
+    /// Worm's read lands a beat at a time, like the prototype's chat.
+    private func revealGlance(_ glance: WormAPI.Glance) async {
+        self.glance = glance
+        await GlanceReveal.play(glance, live: { phase == .working && !Task.isCancelled }) { beats in
+            glanceBeats = beats
+        }
+        try? await Task.sleep(for: .seconds(1.4))
     }
 
     private func reveal(_ insight: Insight) {
@@ -931,6 +971,190 @@ private struct FirstInsightReveal: View {
                 .frame(maxWidth: 560)
         }
         .padding(.bottom, 46)
+    }
+}
+
+/// Worm's first impression, a beat at a time: their aesthetic (the big line),
+/// then in three words, the sides of their taste it can already see,
+/// each with a few of their own artists' faces as proof, then what they'd walk
+/// out of. `beats` is how many of those are showing (see `play`).
+struct GlanceReveal: View {
+    let glance: WormAPI.Glance
+    let beats: Int
+    let faces: [String: URL]
+    let ink: Color
+
+    private enum Beat: Hashable { case aesthetic, word(Int), sidesIntro, side(Int), walkOut }
+
+    private static func beats(of glance: WormAPI.Glance) -> [Beat] {
+        var out: [Beat] = [.aesthetic] + glance.words.indices.map(Beat.word)
+        if !glance.sides.isEmpty { out += [.sidesIntro] + glance.sides.indices.map(Beat.side) }
+        if glance.walkOut != nil { out.append(.walkOut) }
+        return out
+    }
+
+    /// Reveals the beats one by one, with room for the aesthetic to land before
+    /// the sides come in, and for the last side before the walk-out.
+    static func play(_ glance: WormAPI.Glance, live: () -> Bool, show: (Int) -> Void) async {
+        let all = beats(of: glance)
+        for (i, beat) in all.enumerated() {
+            guard live() else { return }
+            if i > 0 {
+                let pause: Double
+                switch (all[i - 1], beat) {
+                case (.aesthetic, .word): pause = 1.6
+                case (.word, .word): pause = 0.55
+                case (.aesthetic, _), (.word, _): pause = 2.6
+                case (.sidesIntro, _): pause = 0.8
+                case (.side, .side): pause = 1.5
+                default: pause = 2.2
+                }
+                try? await Task.sleep(for: .seconds(pause))
+                guard live() else { return }
+            }
+            switch beat {
+            case .aesthetic: Haptics.impact(.heavy)
+            case .word: Haptics.impact(.rigid, intensity: 0.8)
+            case .side: Haptics.impact(.medium, intensity: 0.7)
+            default: Haptics.impact(.light)
+            }
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.8)) { show(i + 1) }
+        }
+    }
+
+    /// Their artists' photos, by name, from the lists the glance was written from.
+    static func faces(from lists: SpotifyMusicNode.GlanceLists) -> [String: URL] {
+        var out: [String: URL] = [:]
+        for a in lists.artistsRecent + lists.artistsAlways where out[a.name] == nil {
+            if let url = a.artworkURL { out[a.name] = url }
+        }
+        return out
+    }
+
+    var body: some View {
+        let shown = Array(Self.beats(of: glance).prefix(beats))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                ForEach(shown.filter { if case .word(let i) = $0 { return i == 0 }; return true }, id: \.self) { beat in
+                    row(beat, wordsShown: shown.filter { if case .word = $0 { return true }; return false }.count)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 30)
+            .padding(.top, 24)
+            .padding(.bottom, 46)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder private func row(_ beat: Beat, wordsShown: Int) -> some View {
+        switch beat {
+        case .word:
+            HStack(spacing: 8) {
+                ForEach(Array(glance.words.prefix(wordsShown).enumerated()), id: \.offset) { _, word in
+                    Text(word)
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.82))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(ink.opacity(0.07), in: Capsule())
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+            }
+            .padding(.top, -8)
+            .accessibilityElement(children: .combine)
+        case .aesthetic:
+            line(glance.aesthetic, size: 30, weight: .bold, opacity: 0.92)
+        case .sidesIntro:
+            line("there are \(Self.count(glance.sides.count)) of you in there", size: 18, weight: .semibold, opacity: 0.46)
+                .padding(.top, 6)
+        case .side(let i):
+            SideRow(side: glance.sides[i], faces: glance.sides[i].artists.map { ($0, faces[$0]) }, ink: ink)
+        case .walkOut:
+            line(glance.walkOut ?? "", size: 21, weight: .semibold, opacity: 0.7)
+                .padding(.top, 6)
+        }
+    }
+
+    private func line(_ text: String, size: CGFloat, weight: Font.Weight, opacity: Double) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: weight, design: .rounded))
+            .foregroundStyle(ink.opacity(opacity))
+            .lineSpacing(3)
+            .minimumScaleFactor(0.72)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func count(_ n: Int) -> String {
+        switch n {
+        case 2: "two"
+        case 3: "three"
+        case 4: "four"
+        default: "\(n)"
+        }
+    }
+}
+
+/// One side of their taste: its name, what it wants, and the faces of the
+/// artists of theirs that are most that side.
+private struct SideRow: View {
+    let side: WormAPI.Glance.Side
+    let faces: [(name: String, url: URL?)]
+    let ink: Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            HStack(spacing: -12) {
+                ForEach(Array(faces.enumerated()), id: \.offset) { i, face in
+                    Face(name: face.name, url: face.url, ink: ink)
+                        .zIndex(Double(faces.count - i))
+                }
+            }
+            .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(side.name.lowercased())
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.9))
+                Text(side.line)
+                    .font(.system(size: 16, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(side.artists.joined(separator: ", ").lowercased())
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.38))
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private struct Face: View {
+        let name: String
+        let url: URL?
+        let ink: Color
+
+        var body: some View {
+            ZStack {
+                Circle().fill(ink.opacity(0.08))
+                Text(String(name.prefix(1)).lowercased())
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.4))
+                if let url {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { Color.clear }
+                }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Color(red: 0.97, green: 0.96, blue: 0.93), lineWidth: 2))
+        }
     }
 }
 

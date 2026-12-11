@@ -328,7 +328,7 @@ struct DiggingLogView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let headerClearance: CGFloat = 54
+            let headerClearance: CGFloat = 8
             TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
                 content(
                     now: ctx.date,
@@ -362,130 +362,29 @@ struct DiggingLogView: View {
         }
     }
 
+    /// The proof of work: one fixed-height card showing the dig in progress. New
+    /// lines land at the bottom and push older ones off the top; nothing scrolls.
     private func content(now: Date, viewportHeight: CGFloat, headerClearance: CGFloat) -> some View {
         let shown = contentVisible ? entries.filter { $0.date <= now } : []
-        let threads = threads(from: shown)
+        let current = threads(from: shown).last
 
-        return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 14) {
-                    Color.clear
-                        .frame(height: 0)
-                        .background {
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: DigTopPositionKey.self,
-                                    value: proxy.frame(in: .named("dig-scroll")).minY
-                                )
-                            }
-                        }
-
-                    ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
-                        if index > 0 {
-                            DigThreadSeparator()
-                                .transition(.opacity)
-                        }
-
-                        DigThreadCard(thread: thread, isActive: index == threads.count - 1)
-                            .id(DigScrollTarget.thread(thread.id))
-                            .background {
-                                if index == threads.count - 1 {
-                                    GeometryReader { proxy in
-                                        Color.clear
-                                            .preference(
-                                                key: DigLatestThreadHeightKey.self,
-                                                value: proxy.size.height
-                                            )
-                                            .preference(
-                                                key: DigLatestThreadTopKey.self,
-                                                value: proxy.frame(in: .named("dig-scroll")).minY
-                                            )
-                                    }
-                                }
-                            }
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    VStack(spacing: 0) {
-                        Color.clear
-                            .frame(height: 1)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(
-                                        key: DigBottomPositionKey.self,
-                                        value: proxy.frame(in: .named("dig-scroll")).maxY
-                                    )
-                                }
-                            }
-
-                        // Exactly enough tail to let the live bubble reach its
-                        // snap line, but never scroll beyond it.
-                        Color.clear
-                            .frame(height: max(0, viewportHeight - latestThreadHeight - 14))
-                    }
-                }
-                .padding(.horizontal, 19)
-                .padding(.top, 8)
+        return VStack(spacing: 0) {
+            if let current {
+                DigThreadCard(thread: current, isActive: true, fixedHeight: max(120, viewportHeight - 16))
+                    .id(current.id)
+                    .transition(.opacity)
             }
-            .coordinateSpace(name: "dig-scroll")
-            .padding(.top, headerClearance)
-            .onChange(of: shown.last?.id, initial: true) { _, newest in
-                guard let latest = shown.last else { return }
-                let startedNewThread = currentThreadID != latest.threadID
-                currentThreadID = latest.threadID
-                Haptics.impact(startedNewThread ? .medium : .light)
-                guard followsLatest, let newest else { return }
-                withAnimation(.easeInOut(duration: startedNewThread ? 0.48 : 0.36)) {
-                    if startedNewThread {
-                        proxy.scrollTo(DigScrollTarget.thread(latest.threadID), anchor: .top)
-                    } else {
-                        // No anchor means "reveal if needed" rather than forcing
-                        // every new row to the bottom while the thread still fits.
-                        proxy.scrollTo(DigScrollTarget.entry(newest))
-                    }
-                }
-            }
-            .onPreferenceChange(DigBottomPositionKey.self) { bottomY in
-                if bottomY <= viewportHeight + 24 {
-                    followsLatest = true
-                }
-            }
-            .onPreferenceChange(DigTopPositionKey.self) { topY in
-                onHeaderUnderlapChange(topY < 0)
-            }
-            .onPreferenceChange(DigLatestThreadHeightKey.self) { height in
-                latestThreadHeight = height
-            }
-            .onPreferenceChange(DigLatestThreadTopKey.self) { top in
-                guard top < -2,
-                      !scrollGestureActive,
-                      !boundaryCorrectionInFlight,
-                      let currentThreadID else { return }
-                boundaryCorrectionInFlight = true
-                Haptics.tick(intensity: 0.45)
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    proxy.scrollTo(DigScrollTarget.thread(currentThreadID), anchor: .top)
-                }
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(420))
-                    boundaryCorrectionInFlight = false
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { _ in
-                        if !scrollGestureActive {
-                            scrollGestureActive = true
-                            boundaryCorrectionInFlight = false
-                            Haptics.impact(.soft)
-                        }
-                        followsLatest = false
-                    }
-                    .onEnded { _ in scrollGestureActive = false }
-            )
-            .animation(.spring(response: 0.46, dampingFraction: 0.86), value: shown.count)
-            .animation(.spring(response: 0.40, dampingFraction: 0.88), value: latestThreadHeight)
         }
+        .padding(.horizontal, 19)
+        .padding(.top, headerClearance + 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: shown.last?.id, initial: true) { _, _ in
+            guard let latest = shown.last else { return }
+            let startedNewThread = currentThreadID != latest.threadID
+            currentThreadID = latest.threadID
+            Haptics.impact(startedNewThread ? .medium : .light)
+        }
+        .animation(.easeInOut(duration: 0.4), value: current?.id)
     }
 
     private func threads(from entries: [DigEntry]) -> [DigThread] {
@@ -727,30 +626,18 @@ struct DiggingLogView: View {
 private struct DigThreadCard: View {
     let thread: DigThread
     let isActive: Bool
+    /// When set, the card keeps this height: the newest rows sit at the bottom
+    /// and older ones slide up and out under a fade, with no scrolling.
+    var fixedHeight: CGFloat? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(thread.title)
-                .font(.system(size: 14, weight: .bold, design: .rounded))
-                .foregroundStyle(DiggingLog.ink.opacity(0.64))
-                .lineLimit(2)
-
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(thread.entries) { entry in
-                    DigThreadLogRow(step: entry.step)
-                        .id(DigScrollTarget.entry(entry.id))
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-
-            if isActive {
-                DigWorkingDots()
-                    .transition(.opacity)
-            }
+        Group {
+            if fixedHeight != nil { fixedLayout } else { flowingLayout }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 21)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: fixedHeight, alignment: .top)
         .background(
             Color(red: 0.89, green: 0.88, blue: 0.83),
             in: RoundedRectangle(cornerRadius: 28, style: .continuous)
@@ -760,6 +647,57 @@ private struct DigThreadCard: View {
                 .stroke(DiggingLog.ink.opacity(0.30), lineWidth: 0.8)
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: thread.entries.count)
+    }
+
+    private var title: some View {
+        Text(thread.title)
+            .font(.system(size: 14, weight: .bold, design: .rounded))
+            .foregroundStyle(DiggingLog.ink.opacity(0.64))
+            .lineLimit(2)
+    }
+
+    /// No title: the dots are pinned to the bottom and the log fills the card
+    /// above them. The newest line rests just above the dots and older lines rise
+    /// and fade out at the top.
+    private var fixedLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            GeometryReader { area in
+                rows
+                    .frame(width: area.size.width, height: area.size.height, alignment: .bottomLeading)
+            }
+            .clipped()
+            .mask {
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.22)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            if isActive {
+                DigWorkingDots()
+                    .padding(.top, 14)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var flowingLayout: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            title
+            rows
+            if isActive {
+                DigWorkingDots()
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(thread.entries) { entry in
+                DigThreadLogRow(step: entry.step)
+                    .id(DigScrollTarget.entry(entry.id))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

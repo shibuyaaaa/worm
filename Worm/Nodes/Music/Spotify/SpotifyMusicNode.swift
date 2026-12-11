@@ -735,6 +735,70 @@ final class SpotifyMusicNode {
         }
     }
 
+    /// The four lists Worm's first impression reads: top artists and tracks lately
+    /// and over about the last year, first page of each, fetched in parallel. Much
+    /// lighter than the onboarding preview so the glance can land in seconds; the
+    /// full sync still captures everything in the background.
+    struct GlanceLists {
+        var artistsRecent: [SpotifyArtist] = []
+        var artistsAlways: [SpotifyArtist] = []
+        var tracksRecent: [SpotifyTrack] = []
+        var tracksAlways: [SpotifyTrack] = []
+
+        var isEmpty: Bool {
+            artistsRecent.isEmpty && artistsAlways.isEmpty && tracksRecent.isEmpty && tracksAlways.isEmpty
+        }
+    }
+
+    func fetchGlanceLists() async -> GlanceLists? {
+        guard isAuthorized else { return nil }
+        func fetch() async throws -> GlanceLists {
+            let token = try await validAccessToken()
+            async let ar = api.fetchTopArtists(accessToken: token, limit: 50, timeRange: "short_term")
+            async let aa = api.fetchTopArtists(accessToken: token, limit: 50, timeRange: "long_term")
+            async let tr = api.fetchTopTracks(accessToken: token, limit: 50, timeRange: "short_term")
+            async let ta = api.fetchTopTracks(accessToken: token, limit: 50, timeRange: "long_term")
+            return GlanceLists(
+                artistsRecent: (try? await ar.items) ?? [],
+                artistsAlways: (try? await aa.items) ?? [],
+                tracksRecent: (try? await tr.items) ?? [],
+                tracksAlways: (try? await ta.items) ?? []
+            )
+        }
+        do {
+            var lists = try await fetch()
+            if lists.isEmpty {
+                // A stale access token fails every call; refresh once and retry.
+                _ = try await refreshTokens()
+                lists = try await fetch()
+            }
+            return lists.isEmpty ? nil : lists
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whether the Spotify sign-in allows making playlists (granted since the
+    /// "+" requests; older sign-ins need one reconnect).
+    var canCreatePlaylists: Bool { Set(grantedScopes).contains("playlist-modify-private") }
+
+    enum PlaylistError: Error { case needsPermission }
+
+    /// Make a private playlist of these catalog tracks in their library.
+    func createPlaylist(name: String, description: String, trackIDs: [String]) async throws -> URL? {
+        guard canCreatePlaylists else { throw PlaylistError.needsPermission }
+        let token = try await validAccessToken()
+        let me = try await api.fetchCurrentUser(accessToken: token)
+        let playlist = try await api.createPlaylist(accessToken: token, userID: me.id, name: name, description: description)
+        try await api.addTracks(accessToken: token, playlistID: playlist.id, uris: trackIDs.map { "spotify:track:\($0)" })
+        return playlist.url ?? URL(string: "https://open.spotify.com/playlist/\(playlist.id)")
+    }
+
+    /// A fresh sign-in, to pick up permissions added since they first connected.
+    func reconnectForNewPermissions() async {
+        await connectForOnboarding()
+    }
+
     /// Raw catalog track search for the digging layer. Field filters
     /// (label:, genre:, year:, tag:hipster) pass straight through. Errors
     /// come back as an empty result; the digger logs the query outcome.
