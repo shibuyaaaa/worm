@@ -262,6 +262,9 @@ enum WormAPI {
         let kind: String        // "playlist" | "find" | "facet" | "note"
         /// One emoji for what they said, for the worm to eat.
         var emoji: String? = nil
+        /// How Worm set out to answer, and the steps he took.
+        var approach: String? = nil
+        var steps: [String]? = nil
         let target: String?     // for a find: "tracks" | "track" | "artist" | "album"
         let subject: AskSubject?
         let facet: AskFacet?

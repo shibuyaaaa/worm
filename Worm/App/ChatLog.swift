@@ -32,6 +32,9 @@ final class ChatLog {
         var heard: Heard? = nil
         /// The batch of finds this reply brought back, if any.
         var batchID: String? = nil
+        /// On Worm's reply: how he set out to answer, and what he did.
+        var approach: String? = nil
+        var steps: [String]? = nil
         /// The last batch in the thread when this was said (nil: before any).
         let after: String?
     }
@@ -60,9 +63,10 @@ final class ChatLog {
         return entry
     }
 
-    func reply(_ text: String, emoji: String?, batchID: String?, after: String?) {
+    func reply(_ text: String, emoji: String?, batchID: String?, after: String?,
+               approach: String? = nil, steps: [String]? = nil) {
         entries.append(Entry(id: UUID(), role: .worm, text: text, date: .now, emoji: emoji,
-                             batchID: batchID, after: after))
+                             batchID: batchID, approach: approach, steps: steps, after: after))
         isReplying = false
         persist()
     }

@@ -76,6 +76,9 @@ struct DeliveredBatch: Codable, Hashable, Identifiable {
     var subject: WormAPI.AskSubject? = nil
     /// The side of their taste a facet ask added; this batch is its start.
     var facet: WormAPI.AskFacet? = nil
+    /// For an ask's page: how Worm set out to answer it, and what he did.
+    var approach: String? = nil
+    var steps: [String]? = nil
     /// The Spotify playlist made from it, once made.
     var playlistURL: String? = nil
     /// Distinct songs the dig went through to find this batch, when known.
@@ -221,11 +224,13 @@ final class DigCycleCoordinator {
     /// their finds under the ask. Returns the new batch's id.
     @discardableResult
     func addRequestBatch(title: String, kind: String, subject: WormAPI.AskSubject? = nil,
-                         facet: WormAPI.AskFacet? = nil, songs all: [FoundSong]) -> String? {
+                         facet: WormAPI.AskFacet? = nil, approach: String? = nil, steps: [String]? = nil,
+                         songs all: [FoundSong]) -> String? {
         let songs = all.filter { !goneKeys.contains(Self.key($0)) }
         guard !songs.isEmpty else { return nil }
         let id = "request-\(UUID().uuidString)"
-        finds.append(DeliveredBatch(date: id, songs: songs, request: title, requestKind: kind, subject: subject, facet: facet))
+        finds.append(DeliveredBatch(date: id, songs: songs, request: title, requestKind: kind, subject: subject, facet: facet,
+                                     approach: approach, steps: steps))
         persistFinds()
         return id
     }

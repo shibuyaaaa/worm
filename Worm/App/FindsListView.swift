@@ -26,95 +26,56 @@ struct FindsListView: View {
     /// Room at the bottom for the floating tab bar.
     var bottomInset: CGFloat = 96
 
+    /// Open the page Worm made for an ask.
+    var onOpenRequest: (DeliveredBatch) -> Void = { _ in }
+
+    /// Where the dig sits: after the last daily batch. What comes after it (asks,
+    /// their pages, replies) is the conversation, below the dig.
+    private var digIndex: Int {
+        (batches.lastIndex { $0.request == nil } ?? -1) + 1
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                ForEach(Array(batches.enumerated()), id: \.element.id) { index, batch in
-                    ForEach(chat?.loose(after: index == 0 ? nil : batches[index - 1].id) ?? []) { entry in
-                        ChatBubble(entry: entry, ink: ink).findListRow()
-                    }
-
-                    let exchange = chat?.exchange(for: batch.id) ?? []
-                    if exchange.isEmpty {
-                        // A daily batch: Worm says what he did, then the songs.
-                        ChatBubble(entry: .init(id: UUID(), role: .worm, text: Self.header(for: batch),
-                                                date: .now, after: nil), ink: ink)
-                            .padding(.top, 10)
-                            .findListRow()
-                    } else {
-                        ForEach(exchange) { entry in
-                            ChatBubble(entry: entry, ink: ink).findListRow()
-                        }
-                        .padding(.top, 6)
-                    }
-
-                    if let facet = batch.facet {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("new side of you: \(facet.name.lowercased())")
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                                .foregroundStyle(ink)
-                            Text(facet.summary)
-                                .font(.system(size: 14, weight: .medium, design: .rounded))
-                                .foregroundStyle(ink.opacity(0.62))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 4)
+                ForEach(Array(batches.prefix(digIndex).enumerated()), id: \.element.id) { index, batch in
+                    looseEntries(before: index)
+                    // A daily batch: Worm says what he did, then the songs.
+                    ChatBubble(entry: .init(id: UUID(), role: .worm, text: Self.header(for: batch),
+                                            date: .now, after: nil), ink: ink)
+                        .padding(.top, 10)
                         .findListRow()
-                    }
-
-                    if let subject = batch.subject {
-                        SubjectCard(subject: subject, ink: ink)
-                            .padding(.vertical, 4)
-                            .findListRow()
-                    }
-
-                    if batch.requestKind == "playlist" {
-                        Button { onPlaylist(batch) } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: batch.playlistURL == nil ? "plus.circle.fill" : "arrow.up.right.circle.fill")
-                                Text(makingPlaylistFor == batch.id ? "making it…"
-                                     : batch.playlistURL == nil ? "make it a spotify playlist" : "open the playlist in spotify")
-                            }
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                            .foregroundStyle(ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(ink.opacity(0.07), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(makingPlaylistFor == batch.id)
-                        .padding(.vertical, 4)
-                        .findListRow()
-                    }
-
-                    ForEach(batch.songs, id: \.self) { song in
-                        FindRow(
-                            song: song,
-                            isPlaying: playingSongKey == Self.key(song),
-                            isSaved: isSaved(song),
-                            ink: ink,
-                            onToggleSave: { onToggleSave(song) },
-                            onTogglePreview: { onTogglePreview(song) },
-                            onOpenInSpotify: { onOpenInSpotify(song) }
-                        )
-                        .findListRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) { onDelete(song) } label: {
-                                Label("Remove", systemImage: "trash")
-                            }
-                        }
-                    }
+                    songRows(batch)
                 }
-                // What's been said since the last batch, and orphans whose batch
-                // was swiped away entirely.
-                ForEach(trailingEntries) { entry in
-                    ChatBubble(entry: entry, ink: ink).findListRow()
-                }
+
+                // The dig, kept small: his latest steps, then the worm at work.
                 if let work {
-                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart)
+                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart, shown: 3)
                         .padding(.top, 14)
-                        .padding(.bottom, 4)
                         .findListRow()
+                }
+                if let footer { footer.findListRow() }
+
+                // The conversation, below the dig.
+                ForEach(Array(batches.enumerated()).filter { $0.offset >= digIndex }, id: \.element.id) { index, batch in
+                    looseEntries(before: index)
+                    ForEach(chat?.exchange(for: batch.id) ?? []) { entry in
+                        message(entry)
+                    }
+                    if let reply = chat?.exchange(for: batch.id).last(where: { $0.role == .worm }) {
+                        RevealAfterSteps(entry: reply) {
+                            RequestCard(batch: batch, ink: ink) { onOpenRequest(batch) }
+                                .padding(.vertical, 6)
+                        }
+                        .findListRow()
+                    } else {
+                        RequestCard(batch: batch, ink: ink) { onOpenRequest(batch) }
+                            .padding(.vertical, 6)
+                            .findListRow()
+                    }
+                }
+                ForEach(trailingEntries) { entry in
+                    message(entry)
                 }
                 if chat?.isReplying == true {
                     HStack {
@@ -128,7 +89,6 @@ struct FindsListView: View {
                     .findListRow()
                     .transition(.opacity)
                 }
-                if let footer { footer.findListRow() }
                 Color.clear.frame(height: bottomInset).findListRow().id("finds-end")
             }
             .listStyle(.plain)
@@ -144,6 +104,43 @@ struct FindsListView: View {
             }
             .onChange(of: chat?.isReplying) { _, _ in
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("finds-end", anchor: .bottom) }
+            }
+        }
+    }
+
+    /// What was said after the batch before `index` and didn't bring songs back.
+    @ViewBuilder private func looseEntries(before index: Int) -> some View {
+        ForEach(chat?.loose(after: index == 0 ? nil : batches[index - 1].id) ?? []) { entry in
+            message(entry)
+        }
+    }
+
+    /// Their message as a bubble; Worm's reply as his words, his approach and
+    /// his steps (see WormReply).
+    @ViewBuilder private func message(_ entry: ChatLog.Entry) -> some View {
+        if entry.role == .worm {
+            WormReply(entry: entry, ink: ink).findListRow()
+        } else {
+            ChatBubble(entry: entry, ink: ink).padding(.top, 8).findListRow()
+        }
+    }
+
+    @ViewBuilder private func songRows(_ batch: DeliveredBatch) -> some View {
+        ForEach(batch.songs, id: \.self) { song in
+            FindRow(
+                song: song,
+                isPlaying: playingSongKey == Self.key(song),
+                isSaved: isSaved(song),
+                ink: ink,
+                onToggleSave: { onToggleSave(song) },
+                onTogglePreview: { onTogglePreview(song) },
+                onOpenInSpotify: { onOpenInSpotify(song) }
+            )
+            .findListRow()
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) { onDelete(song) } label: {
+                    Label("Remove", systemImage: "trash")
+                }
             }
         }
     }
@@ -313,7 +310,7 @@ private extension View {
 
 /// The artist or album a find came back with: its photo or cover, what it is,
 /// why it's the answer, and a way into Spotify. Its songs follow as finds.
-private struct SubjectCard: View {
+struct SubjectCard: View {
     let subject: WormAPI.AskSubject
     let ink: Color
     @Environment(\.openURL) private var openURL
@@ -375,7 +372,7 @@ private struct SubjectCard: View {
 /// One find as a message from Worm: a compact bubble with the cover (tap to
 /// play), the song, the artist and how big they are, and a one-line headline
 /// for why. Tap the bubble for the full blurb.
-private struct FindRow: View {
+struct FindRow: View {
     let song: FoundSong
     let isPlaying: Bool
     let isSaved: Bool

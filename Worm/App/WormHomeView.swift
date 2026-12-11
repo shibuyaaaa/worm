@@ -51,6 +51,8 @@ struct WormHomeView: View {
     @State private var homeTab: HomeTab = .worm
     /// The words in the chat with Worm (the finds are in `digCycle`).
     @State private var chat = ChatLog()
+    /// The page Worm made for an ask, open over the chat (its batch id).
+    @State private var openRequestID: String?
     /// The emoji Worm last ate, for the status bar; a new id feeds him again.
     @State private var meal: (id: UUID, emoji: String)?
     /// The "saved" acknowledgement that pops above the tab bar.
@@ -309,7 +311,8 @@ struct WormHomeView: View {
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
                                     makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 80 + composerLift
+                                    bottomInset: 80 + composerLift,
+                                    onOpenRequest: { openRequestID = $0.id }
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -794,6 +797,23 @@ struct WormHomeView: View {
                 .offset(y: -composerLift)
                 .animation(.spring(response: 0.4, dampingFraction: 0.82), value: savedToastVisible)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: Binding(get: { openRequestID != nil }, set: { if !$0 { openRequestID = nil } })) {
+            if let batch = digCycle.finds.first(where: { $0.id == openRequestID }) {
+                RequestPageView(
+                    batch: batch,
+                    ink: ink,
+                    paper: paper,
+                    playingSongKey: playingSongKey,
+                    isSaved: { memory.isSaved($0) },
+                    onToggleSave: { song in memory.toggleSaved(song); uploadMemory() },
+                    onTogglePreview: togglePreview,
+                    onOpenInSpotify: openInSpotify,
+                    onPlaylist: playlistAction,
+                    makingPlaylist: makingPlaylistFor == batch.id
+                )
+                .presentationDragIndicator(.visible)
             }
         }
         .overlay {
@@ -1970,7 +1990,8 @@ struct WormHomeView: View {
             let jpeg = photo.flatMap { ChatLog.jpeg($0) }
             let answer = await askWorm(text, photo: jpeg)
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                chat.reply(answer.reply, emoji: answer.emoji, batchID: answer.batchID, after: after)
+                chat.reply(answer.reply, emoji: answer.emoji, batchID: answer.batchID, after: after,
+                           approach: answer.approach, steps: answer.steps)
             }
             if let emoji = answer.emoji { meal = (UUID(), emoji) }
         }
@@ -1980,18 +2001,20 @@ struct WormHomeView: View {
     /// tracks, added to the thread under their message (and made into a Spotify
     /// playlist when asked for one); anything else is a note. Every message is
     /// remembered, and feeds the worm.
-    private func askWorm(_ raw: String, photo: Data? = nil) async -> (reply: String, emoji: String?, batchID: String?) {
+    private typealias Answer = (reply: String, emoji: String?, batchID: String?, approach: String?, steps: [String]?)
+
+    private func askWorm(_ raw: String, photo: Data? = nil) async -> Answer {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || photo != nil else { return ("", nil, nil) }
+        guard !text.isEmpty || photo != nil else { return ("", nil, nil, nil, nil) }
         guard let response = await WormAPI.ask(text, photo: photo) else {
             if !text.isEmpty { memory.addNote(text); uploadMemory() }
-            return ("couldn't dig for that right now, but i'll remember it", nil, nil)
+            return ("couldn't dig for that right now, but i'll remember it", nil, nil, nil, nil)
         }
         let said = text.isEmpty ? "a photo: \(response.title)" : text
         guard response.kind != "note" else {
             memory.addNote(said)
             uploadMemory()
-            return (response.reply, response.emoji, nil)
+            return (response.reply, response.emoji, nil, response.approach, response.steps)
         }
         memory.addNote(response.kind == "facet" ? "wants to get into: \(said)" : "asked for: \(said)")
         uploadMemory()
@@ -2000,17 +2023,21 @@ struct WormHomeView: View {
                       spotifyURL: $0.spotifyUrl ?? "https://open.spotify.com/track/\($0.spotifyId)",
                       previewURL: $0.previewUrl, why: $0.why)
         }
-        guard !songs.isEmpty else { return ("dug around but nothing new fit that yet. i'll keep it in mind", response.emoji, nil) }
+        guard !songs.isEmpty else {
+            return ("dug around but nothing new fit that yet. i'll keep it in mind", response.emoji, nil, response.approach, response.steps)
+        }
         var batchID: String?
         withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
-            batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, subject: response.subject, facet: response.facet, songs: songs)
+            batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, subject: response.subject,
+                                               facet: response.facet, approach: response.approach, steps: response.steps,
+                                               songs: songs)
             homeTab = .worm
         }
         if response.kind == "playlist", let batchID, spotify.canCreatePlaylists,
            let batch = digCycle.finds.first(where: { $0.id == batchID }) {
             await makePlaylist(batch)
         }
-        return (response.reply, response.emoji, batchID)
+        return (response.reply, response.emoji, batchID, response.approach, response.steps)
     }
 
     /// The playlist button on an asked-for batch: open it if made, else make it
