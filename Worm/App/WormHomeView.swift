@@ -1921,9 +1921,11 @@ struct WormHomeView: View {
     /// shows on the composer.
     private var noFindsYet: some View {
         VStack(spacing: 10) {
-            Text(digCycle.isDiggingFirstFinds ? "your first finds are on the way" : "your next finds land here")
-                .font(.system(size: 20, weight: .bold, design: .rounded))
-                .foregroundStyle(ink)
+            if digCycle.isDiggingFirstFinds {
+                Text("your first finds are on the way")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink)
+            }
             if let songsListened, songsListened > 0 {
                 Text("\(songsListened.formatted(.number.grouping(.automatic))) songs listened to so far")
                     .font(.system(size: 14, weight: .medium, design: .rounded))
