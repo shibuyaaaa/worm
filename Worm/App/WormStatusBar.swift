@@ -1,14 +1,18 @@
 import SwiftUI
 
 /// Worm at work, at the bottom of the chat under his steps: he wriggles while
-/// he digs. When they say something, the emoji Worm picked for it drops in and
-/// he eats it.
+/// he digs, with how long he has left until their next finds beside him. When
+/// they say something, the emoji Worm picked for it drops in and he eats it.
 struct WormStatusBar: View {
     let ink: Color
     let paper: Color
     let wormName: String
     /// The latest emoji to eat; a new id feeds him again.
     var meal: (id: UUID, emoji: String)?
+    /// Seconds left until the next finds, at a given moment.
+    var remaining: (Date) -> TimeInterval = { _ in 0 }
+    /// Digging a new person's very first finds (no countdown yet).
+    var firstFinds = false
 
     @State private var gulpStart: Double?
     @State private var food: String?
@@ -28,12 +32,30 @@ struct WormStatusBar: View {
                 }
             }
             .frame(width: 54, height: 40)
+
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                Text(firstFinds ? "digging up your first finds" : Self.countdown(remaining(ctx.date)))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.5))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(.easeOut(duration: 0.3), value: Int(remaining(ctx.date) / 60))
+            }
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(wormName) is digging")
         .onChange(of: meal?.id) { _, _ in feed() }
+    }
+
+    /// "4h 12m until your next finds", "12m …", "any minute now".
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let minutes = Int((seconds / 60).rounded(.up))
+        guard minutes > 1 else { return "your next finds, any minute now" }
+        let h = minutes / 60, m = minutes % 60
+        let time = h > 0 ? (m > 0 ? "\(h)h \(m)m" : "\(h)h") : "\(m)m"
+        return "\(time) until your next finds"
     }
 
     /// The emoji drops onto him and he gulps it down.
