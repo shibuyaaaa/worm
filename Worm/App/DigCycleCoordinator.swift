@@ -312,7 +312,22 @@ final class DigCycleCoordinator {
         defer { isDiggingFirstFinds = false }
         await WormAPI.putProfile(deliveryHour: input.deliveryHour, deliveryMinute: input.deliveryMinute, wormName: input.wormName, nodes: input.nodes, textSlices: input.textSlices)
         if let token = input.spotifyRefreshToken { await WormAPI.postSpotifySource(refreshToken: token) }
-        return await WormAPI.triggerDig(slot: "latest")
+        if let run = await WormAPI.triggerDig(slot: "latest"), !(run.recommendations ?? []).isEmpty {
+            return run
+        }
+        // A first dig (facets, the dig, blurbs) can outlast the request; the
+        // server finishes it anyway and keeps the finds. Watch for them rather
+        // than leaving the screen empty until they come back to it.
+        let giveUp = Date().addingTimeInterval(5 * 60)
+        while Date() < giveUp, !Task.isCancelled, finds.isEmpty {
+            try? await Task.sleep(for: .seconds(10))
+            if let today = await WormAPI.fetchToday(), today.ready, !today.recommendations.isEmpty {
+                return WormAPI.DigRunResponse(ok: true, cycleDate: today.cycleDate,
+                                              recommendations: today.recommendations,
+                                              songsConsidered: today.songsConsidered)
+            }
+        }
+        return nil
     }
 
     /// Add the first finds to the permanent list and mark their slot seen, so the
