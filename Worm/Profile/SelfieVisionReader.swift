@@ -1,22 +1,51 @@
 import Foundation
+import UIKit
 
 /// Reads one selfie into a structured `SelfieAnalysis`. This is the only place a
 /// selfie image reaches a model — the node hands over bytes, this owns the
-/// ClaudeClient, exactly like `BrainSynthesizer` owns synthesis. Nodes never
-/// call the model client themselves.
+/// model call, exactly like `BrainSynthesizer` owns synthesis. Nodes never call
+/// a model client themselves.
+///
+/// Shipped builds read through shibuya-api (`POST /worm/selfie`), which holds the
+/// model key and keeps this same prompt. A local dev build with
+/// `WORM_ANTHROPIC_API_KEY` set falls back to Claude directly when the server
+/// can't answer.
 struct SelfieVisionReader {
     var client = ClaudeClient.fromInfoPlist()
 
+    enum ReadError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "Worm couldn't read the selfie right now." }
+    }
+
     func analyze(imageData: Data) async throws -> SelfieAnalysis {
+        let jpeg = Self.downscaled(imageData)
+        if let read = await WormAPI.selfieRead(jpeg: jpeg) { return read }
+        guard client.apiKey != nil else { throw ReadError.unavailable }
         let text = try await client.structuredVisionCompletion(
             system: Self.prompt,
             user: Self.instruction,
-            imageData: imageData,
+            imageData: jpeg,
             mediaType: "image/jpeg",
             schema: Self.schema,
             effort: "high"
         )
         return try JSONDecoder().decode(SelfieAnalysis.self, from: Data(text.utf8))
+    }
+
+    /// At most 1024px on the long side: plenty for a read, and a small upload.
+    private static func downscaled(_ data: Data, maxSide: CGFloat = 1024) -> Data {
+        guard let image = UIImage(data: data) else { return data }
+        let longest = max(image.size.width, image.size.height)
+        guard longest > maxSide else { return image.jpegData(compressionQuality: 0.8) ?? data }
+        let scale = maxSide / longest
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return resized.jpegData(compressionQuality: 0.8) ?? data
     }
 
     // MARK: - Prompt

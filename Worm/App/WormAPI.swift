@@ -321,6 +321,14 @@ enum WormAPI {
         return try? JSONDecoder().decode(Glance.self, from: data)
     }
 
+    /// Worm's read of the onboarding selfie, written server-side so the app ships
+    /// no model key. The image is read once and never stored. nil on any failure.
+    static func selfieRead(jpeg: Data) async -> SelfieAnalysis? {
+        let body: [String: Any] = ["deviceId": deviceID, "image": jpeg.base64EncodedString()]
+        guard let data = await send(path: "/worm/selfie", method: "POST", json: body) else { return nil }
+        return try? JSONDecoder().decode(SelfieAnalysis.self, from: data)
+    }
+
     // MARK: Transport
 
     private static func send(path: String, method: String, json: [String: Any]?) async -> Data? {

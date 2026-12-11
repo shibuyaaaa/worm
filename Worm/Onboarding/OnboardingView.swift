@@ -57,8 +57,10 @@ struct OnboardingView: View {
     private let helloLines = [
         "Hi.",
         "this is your worm",
+        "he learns your taste",
+        "he digs for things you might like",
         "the more he learns about you…",
-        "…the better he gets at understanding your taste",
+        "…the better he gets at digging for things you'll love",
     ]
 
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)

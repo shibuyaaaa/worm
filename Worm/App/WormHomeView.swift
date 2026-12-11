@@ -144,7 +144,7 @@ struct WormHomeView: View {
 
     private enum MorselPhase { case offscreen, hovering, fed, gone }
     private enum NamingStep { case intro, entry }
-    private enum DeliveryFlowStep { case picker, notify, done, resolving, waiting, arrived }
+    private enum DeliveryFlowStep { case intro, picker, notify, done, resolving, waiting, arrived }
     private enum HomeTab { case worm, saved }
 
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
@@ -531,6 +531,26 @@ struct WormHomeView: View {
                         DeliveryTimeBackdrop(time: pickerLiveTime)
                             .transition(.opacity)
                             .zIndex(3)
+                    }
+
+                    // Step 0 — what he'll do each day, before asking when.
+                    if deliveryFlow == .intro {
+                        deliveryInterstitialCopy(
+                            title: "\(wormDisplayName ?? "your worm") will find you three songs every day.",
+                            body: "you pick when he brings them.",
+                            at: CGPoint(x: W / 2, y: H * 0.30)
+                        )
+                        .zIndex(5)
+
+                        filledCTA("ok") {
+                            Haptics.impact(.medium)
+                            withAnimation(.easeInOut(duration: 0.45)) { deliveryFlow = .picker }
+                        }
+                        .frame(maxWidth: 300)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 14)
+                        .transition(.opacity)
+                        .zIndex(6)
                     }
 
                     // Step 1 — the time wheel.
@@ -1400,7 +1420,7 @@ struct WormHomeView: View {
         // time-of-day step.
         if !hasChosenDeliveryTime {
             await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.45)) { deliveryFlow = .picker }
+                withAnimation(.easeInOut(duration: 0.45)) { deliveryFlow = .intro }
             }
             return
         }
@@ -1532,7 +1552,7 @@ struct WormHomeView: View {
 
     /// The full-screen interstitials that take over the scene (chrome hidden).
     private var isDeliveryInterstitial: Bool {
-        deliveryFlow == .picker || deliveryFlow == .notify || deliveryFlow == .done
+        deliveryFlow == .intro || deliveryFlow == .picker || deliveryFlow == .notify || deliveryFlow == .done
     }
 
     /// The base state: worm home, waiting for the next daily visit.
