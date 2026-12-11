@@ -34,6 +34,8 @@ struct OnboardingView: View {
     @State private var glance: WormAPI.Glance?
     @State private var glanceBeats = 0
     @State private var glanceFaces: [String: URL] = [:]
+    /// Said instead of a read when Spotify gave Worm nothing to read.
+    @State private var emptyLine: String?
     @State private var revealedIDs: Set<String> = []
     @State private var canContinue = false
     @State private var isConnecting = false
@@ -434,6 +436,16 @@ struct OnboardingView: View {
                     } else if let insight = revealed.first {
                         FirstInsightReveal(insight: insight, ink: ink)
                             .transition(.scale(scale: 0.96).combined(with: .opacity))
+                    } else if let emptyLine {
+                        Text(emptyLine)
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .foregroundStyle(ink.opacity(0.88))
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 560, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 30)
+                            .transition(.opacity)
                     } else {
                         TasteScanLoader(ink: ink, paper: paper, wormSize: wormSize)
                             .transition(.opacity)
@@ -443,7 +455,7 @@ struct OnboardingView: View {
 
                 if canContinue {
                     Button(action: finish) {
-                        Text(revealed.isEmpty && glance == nil ? "Keep digging" : "That's me.")
+                        Text(emptyLine != nil ? "Continue" : revealed.isEmpty && glance == nil ? "Keep digging" : "That's me.")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(paper)
                             .frame(maxWidth: .infinity)
@@ -589,6 +601,7 @@ struct OnboardingView: View {
         revealedIDs = []
         glance = nil
         glanceBeats = 0
+        emptyLine = nil
         canContinue = false
         phase = .working
     }
@@ -623,6 +636,18 @@ struct OnboardingView: View {
             // to the on-device first insight.
             reveal(insight)
             try? await Task.sleep(for: .seconds(1.1))
+        } else {
+            // Nothing to read: say why rather than leave the loader running.
+            withAnimation(.easeOut(duration: 0.35)) {
+                switch spotify.glanceFailure {
+                case .notListed:
+                    emptyLine = "spotify won't show me your music yet. this account isn't on worm's tester list, so ask aaron to add the email it uses (if you sign in to spotify with facebook, that's your facebook email)"
+                case .noHistory:
+                    emptyLine = "your spotify's too quiet for me to read yet. play some music and i'll catch up"
+                default:
+                    emptyLine = "couldn't reach spotify just now. i'll keep trying in the background"
+                }
+            }
         }
 
         withAnimation(.easeOut(duration: 0.4)) { canContinue = true }
