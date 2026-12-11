@@ -103,7 +103,7 @@ struct WorkLog: View {
                 }
                 if last >= start {
                     ForEach(start...last, id: \.self) { i in
-                        row(i).transition(.move(edge: .bottom).combined(with: .opacity))
+                        row(i, latest: i == last).transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
             }
@@ -112,19 +112,22 @@ struct WorkLog: View {
         }
     }
 
-    @ViewBuilder private func row(_ i: Int) -> some View {
+    /// Every line in the same quiet grey; only the newest, at the bottom, is bold.
+    @ViewBuilder private func row(_ i: Int, latest: Bool) -> some View {
+        let weight: Font.Weight = latest ? .bold : .medium
+        let tone = ink.opacity(latest ? 0.88 : 0.5)
         if ResearchScript.isRemark(i) {
             Text(ResearchScript.remark(index: i, seeds: seeds))
-                .font(.system(size: 15, weight: .medium, design: .rounded))
-                .foregroundStyle(ink.opacity(0.85))
+                .font(.system(size: 13, weight: weight, design: .rounded))
+                .foregroundStyle(tone)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             let step = ResearchScript.step(index: i, seeds: seeds)
             HStack(alignment: .center, spacing: 10) {
                 (Text(step.detail.isEmpty ? step.verb : "\(step.verb) · \(step.detail)")
                     + Text("  ›").foregroundColor(ink.opacity(0.3)))
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.5))
+                    .font(.system(size: 13, weight: weight, design: .rounded))
+                    .foregroundStyle(tone)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let source = step.source {
