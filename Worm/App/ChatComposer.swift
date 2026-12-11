@@ -62,8 +62,12 @@ struct ChatComposer: View {
                 iconButton("camera", label: "Take a photo") { showCamera = true }
 
                 HStack(spacing: 6) {
-                    TextField("tell \(wormName) anything", text: $draft, axis: .vertical)
+                    TextField("tell \(wormName) anything", text: $draft,
+                              prompt: Text("tell \(wormName) anything").foregroundStyle(ink.opacity(0.4)),
+                              axis: .vertical)
                         .font(.system(size: 16, design: .rounded))
+                        .foregroundStyle(ink)   // always ink on paper, even in dark mode
+                        .tint(ink)
                         .lineLimit(1...5)
                         .focused($focused)
                         .submitLabel(.send)
