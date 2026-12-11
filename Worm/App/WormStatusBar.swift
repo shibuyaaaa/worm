@@ -1,17 +1,12 @@
 import SwiftUI
 
-/// Worm at work, sitting on the composer: he wriggles while he digs, with the
-/// step he's on in grey beside him. Everything he's done this dig stays in the
-/// chat (see `WorkLog`). When they say something, the emoji Worm picked for it
-/// drops in and he eats it.
+/// Worm at work, at the bottom of the chat under his steps: he wriggles while
+/// he digs. When they say something, the emoji Worm picked for it drops in and
+/// he eats it.
 struct WormStatusBar: View {
     let ink: Color
     let paper: Color
     let wormName: String
-    /// Their music, for the research lines.
-    var seeds = ResearchSeeds()
-    /// Said instead of the research, e.g. "reading what you said".
-    var override: String?
     /// The latest emoji to eat; a new id feeds him again.
     var meal: (id: UUID, emoji: String)?
 
@@ -33,23 +28,9 @@ struct WormStatusBar: View {
                 }
             }
             .frame(width: 54, height: 40)
-
-            TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-                let now = ResearchScript.index(at: ctx.date)
-                let line = override ?? WorkLog.line(index: now, seeds: seeds)
-                Text(line + "…")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(ink.opacity(0.5))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .id(override == nil ? now : -1)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: now)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.top, 2)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(wormName) is digging")
         .onChange(of: meal?.id) { _, _ in feed() }

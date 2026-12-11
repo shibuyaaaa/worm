@@ -297,6 +297,7 @@ struct WormHomeView: View {
                                     batches: digCycle.finds,
                                     chat: chat,
                                     work: (researchSeeds, Date(timeIntervalSinceReferenceDate: digStartRaw > 0 ? digStartRaw : Date().timeIntervalSinceReferenceDate)),
+                                    footer: AnyView(WormStatusBar(ink: ink, paper: paper, wormName: wormDisplayName ?? "worm", meal: meal)),
                                     playingSongKey: playingSongKey,
                                     ink: ink,
                                     isSaved: { memory.isSaved($0) },
@@ -306,14 +307,14 @@ struct WormHomeView: View {
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
                                     makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 140 + composerLift
+                                    bottomInset: 80 + composerLift
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .padding(.bottom, 140 + composerLift)
+                                    .padding(.bottom, 80 + composerLift)
                             }
                         }
                         .frame(width: W, height: H, alignment: .top)
@@ -775,16 +776,6 @@ struct WormHomeView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     if homeTab == .worm {
-                        VStack(spacing: 0) {
-                        WormStatusBar(
-                            ink: ink,
-                            paper: paper,
-                            wormName: wormDisplayName ?? "worm",
-                            seeds: researchSeeds,
-                            override: chat.isReplying ? "reading what you said" : nil,
-                            meal: meal
-                        )
-                        .background(paper.opacity(0.96))
                         ChatComposer(
                             ink: ink,
                             paper: paper,
@@ -796,7 +787,6 @@ struct WormHomeView: View {
                             },
                             onSaved: { withAnimation(.easeInOut(duration: 0.25)) { homeTab = .saved } }
                         )
-                        }
                     }
                 }
                 .offset(y: -composerLift)

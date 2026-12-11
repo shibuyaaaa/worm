@@ -10,6 +10,8 @@ struct FindsListView: View {
     var chat: ChatLog? = nil
     /// This dig's work so far (see WorkLog), shown after everything else.
     var work: (seeds: ResearchSeeds, digStart: Date)? = nil
+    /// The very last thing in the thread: the worm at work.
+    var footer: AnyView? = nil
     let playingSongKey: String?
     let ink: Color
     let isSaved: (FoundSong) -> Bool
@@ -126,6 +128,7 @@ struct FindsListView: View {
                     .findListRow()
                     .transition(.opacity)
                 }
+                if let footer { footer.findListRow() }
                 Color.clear.frame(height: bottomInset).findListRow().id("finds-end")
             }
             .listStyle(.plain)
