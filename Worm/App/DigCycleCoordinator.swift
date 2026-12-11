@@ -65,8 +65,12 @@ struct DeliveredBatch: Codable, Hashable, Identifiable {
     var id: String { date }
     /// Set when this batch answers something they asked for in "+" (its title).
     var request: String? = nil
-    /// "playlist" or "find", for asked-for batches.
+    /// "playlist", "find" or "facet", for asked-for batches.
     var requestKind: String? = nil
+    /// The artist or album an asked-for find came back with; its songs follow.
+    var subject: WormAPI.AskSubject? = nil
+    /// The side of their taste a facet ask added; this batch is its start.
+    var facet: WormAPI.AskFacet? = nil
     /// The Spotify playlist made from it, once made.
     var playlistURL: String? = nil
     /// Distinct songs the dig went through to find this batch, when known.
@@ -201,11 +205,12 @@ final class DigCycleCoordinator {
     /// Tracks found for something they asked for in "+", added to the bottom of
     /// their finds under the ask. Returns the new batch's id.
     @discardableResult
-    func addRequestBatch(title: String, kind: String, songs all: [FoundSong]) -> String? {
+    func addRequestBatch(title: String, kind: String, subject: WormAPI.AskSubject? = nil,
+                         facet: WormAPI.AskFacet? = nil, songs all: [FoundSong]) -> String? {
         let songs = all.filter { !goneKeys.contains(Self.key($0)) }
         guard !songs.isEmpty else { return nil }
         let id = "request-\(UUID().uuidString)"
-        finds.append(DeliveredBatch(date: id, songs: songs, request: title, requestKind: kind))
+        finds.append(DeliveredBatch(date: id, songs: songs, request: title, requestKind: kind, subject: subject, facet: facet))
         persistFinds()
         return id
     }
@@ -307,7 +312,22 @@ final class DigCycleCoordinator {
         defer { isDiggingFirstFinds = false }
         await WormAPI.putProfile(deliveryHour: input.deliveryHour, deliveryMinute: input.deliveryMinute, wormName: input.wormName, nodes: input.nodes, textSlices: input.textSlices)
         if let token = input.spotifyRefreshToken { await WormAPI.postSpotifySource(refreshToken: token) }
-        return await WormAPI.triggerDig(slot: "latest")
+        if let run = await WormAPI.triggerDig(slot: "latest"), !(run.recommendations ?? []).isEmpty {
+            return run
+        }
+        // A first dig (facets, the dig, blurbs) can outlast the request; the
+        // server finishes it anyway and keeps the finds. Watch for them rather
+        // than leaving the screen empty until they come back to it.
+        let giveUp = Date().addingTimeInterval(5 * 60)
+        while Date() < giveUp, !Task.isCancelled, finds.isEmpty {
+            try? await Task.sleep(for: .seconds(10))
+            if let today = await WormAPI.fetchToday(), today.ready, !today.recommendations.isEmpty {
+                return WormAPI.DigRunResponse(ok: true, cycleDate: today.cycleDate,
+                                              recommendations: today.recommendations,
+                                              songsConsidered: today.songsConsidered)
+            }
+        }
+        return nil
     }
 
     /// Add the first finds to the permanent list and mark their slot seen, so the

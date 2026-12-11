@@ -3,6 +3,28 @@
 Architecture, product-scope and cost decisions, newest first. One entry each:
 date, decision, why.
 
+## 2026-12-11 — Selfie read moves to shibuya-api (`POST /worm/selfie`)
+
+- **What:** the onboarding selfie is read server-side. The app downscales it to
+  1024px, posts it once, and gets back the same `SelfieAnalysis` (read,
+  one-liner, observations, aesthetics, confidence). Same prompt as
+  `SelfieVisionReader`. (Aaron, 2026-12-11)
+- **Why:** TestFlight builds carry no Anthropic key, so the on-phone Claude call
+  failed silently and the selfie never fed the dig's aesthetic seeds.
+- **Privacy:** the photo now passes through shibuya-api on its way to the model
+  (before, it went from the phone to Anthropic). It is never stored or logged;
+  the route is stateless. App Store privacy answers should list photos as
+  collected for app functionality, not linked to tracking.
+- **Model and cost:** Gemini 3.8 Flash, low thinking, via the existing
+  `GEMINI_API_KEY` (override with `WORM_SELFIE_MODEL`), matching the glance.
+  One call per selfie: a fraction of a cent.
+- **Fallback:** a local dev build with `WORM_ANTHROPIC_API_KEY` set still reads
+  with Claude directly when the server doesn't answer.
+- **Turned down:** an Anthropic key in the Release build (anyone with the build
+  could pull it out).
+- **Undo:** drop the route and `src/worm/selfie.ts`; the app falls back to the
+  direct call in dev, and to no selfie read in Release.
+
 ## 2026-12-11 — "+" takes requests: playlists and "find me"
 
 - **What:** whatever someone types into "+" goes to `POST /worm/ask`, which

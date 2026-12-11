@@ -30,6 +30,26 @@ struct FindsListView: View {
                         .padding(.bottom, 2)
                         .findListRow()
 
+                    if let facet = batch.facet {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("new side of you: \(facet.name.lowercased())")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(ink)
+                            Text(facet.summary)
+                                .font(.system(size: 14, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.opacity(0.62))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                        .findListRow()
+                    }
+
+                    if let subject = batch.subject {
+                        SubjectCard(subject: subject, ink: ink)
+                            .padding(.vertical, 4)
+                            .findListRow()
+                    }
+
                     if batch.requestKind == "playlist" {
                         Button { onPlaylist(batch) } label: {
                             HStack(spacing: 6) {
@@ -84,7 +104,9 @@ struct FindsListView: View {
     /// "i've listened to 1,240 songs and found these", from the dig's real count;
     /// the date when a batch doesn't have one.
     static func header(for batch: DeliveredBatch) -> String {
-        if let request = batch.request { return "you asked for \(request.lowercased())" }
+        if let request = batch.request {
+            return batch.requestKind == "facet" ? request.lowercased() : "you asked for \(request.lowercased())"
+        }
         guard let count = batch.songsConsidered, count > 0 else { return label(for: batch.date) }
         let formatted = count.formatted(.number.grouping(.automatic))
         return "i've listened to \(formatted) songs and found these"
@@ -170,6 +192,63 @@ private extension View {
             .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+    }
+}
+
+/// The artist or album a find came back with: its photo or cover, what it is,
+/// why it's the answer, and a way into Spotify. Its songs follow as finds.
+private struct SubjectCard: View {
+    let subject: WormAPI.AskSubject
+    let ink: Color
+    @Environment(\.openURL) private var openURL
+
+    private var isArtist: Bool { subject.type == "artist" }
+    private var kicker: String {
+        if isArtist { return "an artist" }
+        return ["an album", subject.artist?.lowercased(), subject.year].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            AsyncImage(url: subject.imageUrl.flatMap(URL.init(string:))) { image in
+                image.resizable().scaledToFill()
+            } placeholder: { ink.opacity(0.08) }
+            .frame(width: 76, height: 76)
+            .clipShape(isArtist ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous)))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(kicker)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.45))
+                Text(subject.name)
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !subject.why.isEmpty {
+                    Text(subject.why)
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let url = subject.spotifyUrl.flatMap(URL.init(string:)) {
+                    Button { openURL(url) } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.right.circle.fill")
+                            Text(isArtist ? "open the artist in spotify" : "open the album in spotify")
+                        }
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(ink.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -29,8 +29,8 @@ struct OnboardingView: View {
     @State private var showLetsGo = false
     @State private var revealed: [Insight] = []
     /// Worm's first impression (the glance), revealed a beat at a time: their
-    /// aesthetic, the sides of them it can see, what
-    /// they'd walk out of. `glanceFaces` maps their artists to photos.
+    /// aesthetic, its three words, the sides of them it can see.
+    /// `glanceFaces` maps their artists to photos.
     @State private var glance: WormAPI.Glance?
     @State private var glanceBeats = 0
     @State private var glanceFaces: [String: URL] = [:]
@@ -57,8 +57,10 @@ struct OnboardingView: View {
     private let helloLines = [
         "Hi.",
         "this is your worm",
+        "he learns your taste",
+        "he digs for things you might like",
         "the more he learns about you…",
-        "…the better he gets at understanding your taste",
+        "…the better he gets at digging for things you'll love",
     ]
 
     private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
@@ -976,25 +978,25 @@ private struct FirstInsightReveal: View {
 
 /// Worm's first impression, a beat at a time: their aesthetic (the big line),
 /// then in three words, the sides of their taste it can already see,
-/// each with a few of their own artists' faces as proof, then what they'd walk
-/// out of. `beats` is how many of those are showing (see `play`).
+/// each with a few of their own artists' faces as proof. What they'd walk out
+/// of isn't shown: it's what they aren't, not their taste. `beats` is how many
+/// of those are showing (see `play`).
 struct GlanceReveal: View {
     let glance: WormAPI.Glance
     let beats: Int
     let faces: [String: URL]
     let ink: Color
 
-    private enum Beat: Hashable { case aesthetic, word(Int), sidesIntro, side(Int), walkOut }
+    private enum Beat: Hashable { case aesthetic, word(Int), sidesIntro, side(Int) }
 
     private static func beats(of glance: WormAPI.Glance) -> [Beat] {
         var out: [Beat] = [.aesthetic] + glance.words.indices.map(Beat.word)
         if !glance.sides.isEmpty { out += [.sidesIntro] + glance.sides.indices.map(Beat.side) }
-        if glance.walkOut != nil { out.append(.walkOut) }
         return out
     }
 
     /// Reveals the beats one by one, with room for the aesthetic to land before
-    /// the sides come in, and for the last side before the walk-out.
+    /// the sides come in.
     static func play(_ glance: WormAPI.Glance, live: () -> Bool, show: (Int) -> Void) async {
         let all = beats(of: glance)
         for (i, beat) in all.enumerated() {
@@ -1044,7 +1046,7 @@ struct GlanceReveal: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 30)
             .padding(.top, 24)
-            .padding(.bottom, 46)
+            .padding(.bottom, 88)   // breathing room above the button
         }
         .defaultScrollAnchor(.bottom)
         .scrollBounceBehavior(.basedOnSize)
@@ -1076,9 +1078,6 @@ struct GlanceReveal: View {
                 .padding(.top, 6)
         case .side(let i):
             SideRow(side: glance.sides[i], faces: glance.sides[i].artists.map { ($0, faces[$0]) }, ink: ink)
-        case .walkOut:
-            line(glance.walkOut ?? "", size: 21, weight: .semibold, opacity: 0.7)
-                .padding(.top, 6)
         }
     }
 
