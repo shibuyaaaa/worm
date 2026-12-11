@@ -750,8 +750,22 @@ final class SpotifyMusicNode {
         }
     }
 
+    /// Why the last `fetchGlanceLists` came back empty, so onboarding can say so
+    /// instead of sitting on "Keep digging".
+    enum GlanceFailure {
+        /// Spotify refused the data: in development mode only accounts on the
+        /// app's tester list get it, even though sign-in works for anyone.
+        case notListed
+        /// Spotify answered, with no top artists or songs yet.
+        case noHistory
+        /// Couldn't get an answer at all.
+        case unreachable
+    }
+    private(set) var glanceFailure: GlanceFailure?
+
     func fetchGlanceLists() async -> GlanceLists? {
-        guard isAuthorized else { return nil }
+        glanceFailure = nil
+        guard isAuthorized else { glanceFailure = .unreachable; return nil }
         func fetch() async throws -> GlanceLists {
             let token = try await validAccessToken()
             async let ar = api.fetchTopArtists(accessToken: token, limit: 50, timeRange: "short_term")
@@ -772,9 +786,25 @@ final class SpotifyMusicNode {
                 _ = try await refreshTokens()
                 lists = try await fetch()
             }
+            if lists.isEmpty { glanceFailure = await whyEmpty() }
             return lists.isEmpty ? nil : lists
         } catch {
+            glanceFailure = .unreachable
             return nil
+        }
+    }
+
+    /// One small call, made only when the lists came back empty, to tell a refusal
+    /// from an account with nothing in it.
+    private func whyEmpty() async -> GlanceFailure {
+        do {
+            let token = try await validAccessToken()
+            let page = try await api.fetchTopArtists(accessToken: token, limit: 1, timeRange: "long_term")
+            return page.items.isEmpty ? .noHistory : .unreachable
+        } catch SpotifyAPIError.http(let status, _) where status == 403 {
+            return .notListed
+        } catch {
+            return .unreachable
         }
     }
 
