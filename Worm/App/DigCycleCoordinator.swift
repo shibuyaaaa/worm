@@ -21,6 +21,11 @@ struct FoundSongEditorial: Codable, Hashable {
     var facetName: String? = nil
     /// How the song fits that facet, grounded in a web search, server-written.
     var blurb: String? = nil
+    /// The blurb in one short line, for the pick's bubble.
+    var headline: String? = nil
+    /// The lead artist's Spotify followers and popularity (0-100), when known.
+    var artistFollowers: Int? = nil
+    var artistPopularity: Int? = nil
 }
 
 /// A resolved recommendation for the daily reveal. Artwork is optional so the UI
@@ -429,7 +434,10 @@ final class DigCycleCoordinator {
                         forYou: $0.forYou,
                         lineage: $0.lineage,
                         facetName: $0.facetName,
-                        blurb: $0.blurb
+                        blurb: $0.blurb,
+                        headline: $0.headline,
+                        artistFollowers: $0.artistFollowers,
+                        artistPopularity: $0.artistPopularity
                     )
                 },
                 songsConsidered: considered

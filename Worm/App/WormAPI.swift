@@ -128,6 +128,9 @@ enum WormAPI {
         let lineage: String?
         let facetName: String?
         let blurb: String?
+        var headline: String? = nil
+        var artistFollowers: Int? = nil
+        var artistPopularity: Int? = nil
     }
     struct TodayResponse: Codable {
         let ready: Bool
