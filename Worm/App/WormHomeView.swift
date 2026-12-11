@@ -306,14 +306,14 @@ struct WormHomeView: View {
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
                                     makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 136 + composerLift
+                                    bottomInset: 150 + composerLift
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .padding(.bottom, 136 + composerLift)
+                                    .padding(.bottom, 150 + composerLift)
                             }
                         }
                         .frame(width: W, height: H, alignment: .top)
@@ -780,11 +780,8 @@ struct WormHomeView: View {
                             ink: ink,
                             paper: paper,
                             wormName: wormDisplayName ?? "worm",
-                            deliveryHour: deliveryHour,
-                            deliveryMinute: deliveryMinute,
-                            digStart: digStartRaw,
-                            override: chat.isReplying ? "reading what you said"
-                                : digCycle.isDiggingFirstFinds ? "digging up your first finds" : nil,
+                            seeds: researchSeeds,
+                            override: chat.isReplying ? "reading what you said" : nil,
                             meal: meal,
                             onOpenLog: { logSheetVisible = true }
                         )
@@ -1920,37 +1917,24 @@ struct WormHomeView: View {
 
     /// Before anything's been found: when the next finds land, and the real count
     /// of songs Worm has gone through so far, ticking up while it digs.
+    /// Before the first finds land: no countdown, just what's coming. Worm's work
+    /// shows on the composer.
     private var noFindsYet: some View {
-        VStack(spacing: 18) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                VStack(spacing: 6) {
-                    Text(digCycle.isDiggingFirstFinds ? "first finds" : "next finds in")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.45))
-                    Text(digCycle.isDiggingFirstFinds ? "any minute now" : diggingCountdownString(at: context.date))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(ink)
-                        .contentTransition(.numericText(countsDown: true))
-                }
-            }
-
+        VStack(spacing: 10) {
+            Text(digCycle.isDiggingFirstFinds ? "your first finds are on the way" : "your next finds land here")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundStyle(ink)
             if let songsListened, songsListened > 0 {
-                VStack(spacing: 4) {
-                    Text(songsListened.formatted(.number.grouping(.automatic)))
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(ink)
-                        .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.6), value: songsListened)
-                    Text("songs listened to so far")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.45))
-                }
-                .transition(.opacity)
+                Text("\(songsListened.formatted(.number.grouping(.automatic))) songs listened to so far")
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.5))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.6), value: songsListened)
             }
         }
         .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
         .task { await pollSongsListened() }
     }
 
@@ -1965,6 +1949,19 @@ struct WormHomeView: View {
     }
 
     // MARK: - Tabs, saves and memory
+
+    /// Their music, for Worm's research lines: top artists, songs, albums and
+    /// genres from Spotify, plus the artists he's found for them.
+    private var researchSeeds: ResearchSeeds {
+        var seeds = ResearchSeeds()
+        let artists = spotify.topArtistsShort + spotify.topArtistsLong
+        seeds.artists = Array(NSOrderedSet(array: artists.map(\.name) + digCycle.finds.flatMap(\.songs).map(\.artist))) as? [String] ?? []
+        let tracks = spotify.topTracksShort + spotify.topTracksLong
+        seeds.tracks = tracks.prefix(40).map { ($0.name, $0.artists.first?.name ?? "") }
+        seeds.albums = tracks.prefix(40).compactMap { t in t.album.map { ($0.name, t.artists.first?.name ?? "") } }
+        seeds.genres = Array(Set(artists.flatMap { $0.genres ?? [] })).sorted()
+        return seeds
+    }
 
     /// How far the composer rises for the keyboard (the screen ignores the
     /// keyboard's safe area, so the chat lifts it by hand).
