@@ -11,12 +11,13 @@ import SwiftUI
 
 /// Where Worm "is": the sites a deep digger goes, each drawn as a mock page.
 enum ResearchSource: CaseIterable {
-    case pitchfork, soundcloud, reddit, bandcamp, discogs, wikipedia, youtube, whosampled, rym, genius
+    case pitchfork, soundcloud, spotify, reddit, bandcamp, discogs, wikipedia, youtube, whosampled, rym, genius
 
     var host: String {
         switch self {
         case .pitchfork: "pitchfork.com"
         case .soundcloud: "soundcloud.com"
+        case .spotify: "open.spotify.com"
         case .reddit: "reddit.com"
         case .bandcamp: "bandcamp.com"
         case .discogs: "discogs.com"
@@ -33,6 +34,7 @@ enum ResearchSource: CaseIterable {
         switch self {
         case .pitchfork: Color(red: 0.9, green: 0.16, blue: 0.2)
         case .soundcloud: Color(red: 1, green: 0.33, blue: 0)
+        case .spotify: Color(red: 0.11, green: 0.73, blue: 0.33)
         case .reddit: Color(red: 1, green: 0.27, blue: 0)
         case .bandcamp: Color(red: 0.11, green: 0.63, blue: 0.76)
         case .discogs: Color(white: 0.12)
@@ -44,7 +46,7 @@ enum ResearchSource: CaseIterable {
         }
     }
 
-    var isListening: Bool { self == .soundcloud || self == .youtube }
+    var isListening: Bool { self == .soundcloud || self == .youtube || self == .spotify }
 }
 
 struct ResearchStep: Equatable {
@@ -90,6 +92,9 @@ enum ResearchScript {
             "nothing here you'd already know. good sign",
             "\(s.otherArtist) fans keep pointing at the same two records",
             "narrowing it down. keeping the ones with the most bite",
+            "listened to that one twice. it holds up",
+            "the second half of that record is where it gets good",
+            "this one sounds like \(s.artist) on a worse budget. in a good way",
         ]
         return lines[Int(rng.next() % UInt64(lines.count))].lowercased()
     }
@@ -132,6 +137,11 @@ enum ResearchScript {
         { s, r in (.pitchfork, "reading pitchfork", "best new music, back to \(2004 + Int(r.next() % 18))") },
         { s, r in (.soundcloud, "listening on soundcloud", "\(s.artist) live sets and b-sides") },
         { s, r in (.soundcloud, "listening on soundcloud", "a fan edit of \(s.track), \(1 + Int(r.next() % 9)),\(100 + Int(r.next() % 900)) plays") },
+        { s, r in (.spotify, "listening on spotify", "\(s.album), front to back") },
+        { s, r in (.spotify, "listening on spotify", "the songs \(s.artist) fans also play") },
+        { s, r in (.spotify, "listening on spotify", "a \(s.genre) record with \(200 + Int(r.next() % 9000)) monthly listeners") },
+        { s, r in (.bandcamp, "listening on bandcamp", "a \(s.genre) demo, name your price") },
+        { s, r in (.youtube, "listening on youtube", "a live set by \(s.artist)") },
         { s, r in (.reddit, "browsing r/ifyoulikeblank", "\"if you like \(s.artist)\", \(12 + Int(r.next() % 180)) replies") },
         { s, r in (.reddit, "reading r/listentothis", "top of the month in \(s.genre)") },
         { s, r in (.reddit, "reading r/indieheads", "a thread on \(s.album)") },
@@ -209,18 +219,20 @@ struct ResearchThumb: View {
                     .overlay(Text("8.6").font(.system(size: 7, weight: .black)).foregroundStyle(.black))
                 lines([28, 22, 26, 16])
             }
-        case .soundcloud, .youtube:
+        case .soundcloud, .youtube, .spotify:
             TimelineView(.animation) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 HStack(alignment: .center, spacing: 1.5) {
                     ForEach(0..<16, id: \.self) { i in
                         Capsule()
-                            .fill(source == .youtube ? Color.white.opacity(0.85) : (Double(i) < 16 * (t.truncatingRemainder(dividingBy: 6) / 6) ? source.accent : Color.black.opacity(0.22)))
+                            .fill(source == .youtube ? Color.white.opacity(0.85)
+                                  : Double(i) < 16 * (t.truncatingRemainder(dividingBy: 6) / 6) ? source.accent
+                                  : source == .spotify ? Color.white.opacity(0.3) : Color.black.opacity(0.22))
                             .frame(width: 2, height: 4 + 16 * abs(sin(Double(i) * 1.7 + t * (source == .youtube ? 3 : 1.2))))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(source == .youtube ? Color(white: 0.1) : Color.white)
+                .background(source == .youtube ? Color(white: 0.1) : source == .spotify ? Color(white: 0.09) : Color.white)
                 .overlay(alignment: .bottomLeading) {
                     if source == .youtube { Capsule().fill(source.accent).frame(width: 30, height: 2).padding(3) }
                 }
