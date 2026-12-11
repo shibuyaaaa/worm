@@ -229,8 +229,10 @@ enum WormAPI {
 
     // MARK: Ask ("+")
 
-    /// What they typed into "+", read by the server: a playlist request, a "find
-    /// me" request (both answered with real catalog tracks), or a note.
+    /// What they typed into "+", read by the server: a playlist request, a find
+    /// (tracks, one track, an artist or an album; all real catalog items), or a
+    /// note. A find for an artist or album comes back as its `subject` plus a few
+    /// of its songs as the way in.
     struct AskTrack: Codable {
         let title: String
         let artist: String
@@ -241,8 +243,22 @@ enum WormAPI {
         let artworkUrl: String?
         let why: String
     }
+    struct AskSubject: Codable, Hashable {
+        let type: String        // "artist" | "album"
+        let name: String
+        let artist: String?
+        let year: String?
+        let imageUrl: String?
+        let spotifyUrl: String?
+        let why: String
+    }
+    /// The side of their taste a facet ask added ("i want to get into disco funk").
+    struct AskFacet: Codable, Hashable { let name: String; let summary: String }
     struct AskResponse: Codable {
-        let kind: String        // "playlist" | "find" | "note"
+        let kind: String        // "playlist" | "find" | "facet" | "note"
+        let target: String?     // for a find: "tracks" | "track" | "artist" | "album"
+        let subject: AskSubject?
+        let facet: AskFacet?
         let title: String
         let reply: String
         let tracks: [AskTrack]

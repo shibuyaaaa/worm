@@ -1939,7 +1939,7 @@ struct WormHomeView: View {
             uploadMemory()
             return response.reply
         }
-        memory.addNote("asked for: \(text)")
+        memory.addNote(response.kind == "facet" ? "wants to get into: \(text)" : "asked for: \(text)")
         uploadMemory()
         let songs = response.tracks.map {
             FoundSong(title: $0.title, artist: $0.artist, artwork: $0.artworkUrl,
@@ -1949,7 +1949,7 @@ struct WormHomeView: View {
         guard !songs.isEmpty else { return "dug around but nothing new fit that yet. i'll keep it in mind" }
         var batchID: String?
         withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
-            batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, songs: songs)
+            batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, subject: response.subject, facet: response.facet, songs: songs)
             homeTab = .worm
         }
         if response.kind == "playlist", let batchID, spotify.canCreatePlaylists,
