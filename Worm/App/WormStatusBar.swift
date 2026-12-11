@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Worm at work, at the bottom of the chat under his steps: he wriggles while
-/// he digs, with how long he has left until their next finds beside him. When
+/// he digs, with how long is left in this dig beside him. When
 /// they say something, the emoji Worm picked for it drops in and he eats it.
 struct WormStatusBar: View {
     let ink: Color
@@ -49,13 +49,13 @@ struct WormStatusBar: View {
         .onChange(of: meal?.id) { _, _ in feed() }
     }
 
-    /// "4h 12m until your next finds", "12m …", "any minute now".
+    /// "4h 12m left in this dig", "12m left in this dig", "this dig's almost done".
     static func countdown(_ seconds: TimeInterval) -> String {
         let minutes = Int((seconds / 60).rounded(.up))
-        guard minutes > 1 else { return "your next finds, any minute now" }
+        guard minutes > 1 else { return "this dig's almost done" }
         let h = minutes / 60, m = minutes % 60
         let time = h > 0 ? (m > 0 ? "\(h)h \(m)m" : "\(h)h") : "\(m)m"
-        return "\(time) until your next finds"
+        return "\(time) left in this dig"
     }
 
     /// The emoji drops onto him and he gulps it down.
