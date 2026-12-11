@@ -21,12 +21,14 @@ struct ProfileView: View {
     @State private var activeCover: ProfileCover?
     @State private var devScheduler = UnlockNotificationScheduler()
     @AppStorage(NodeProgression.deliveryTestDeadlineKey) private var deliveryTestDeadlineRaw: Double = 0
+    @State private var confirmRestartFirstRun = false
+    @State private var clearedFinds = false
 
     /// The full-screen demos launched from this surface. One cover, one enum:
     /// stacking multiple `.fullScreenCover`s on a single view makes dismissal
     /// unreliable, so both replay flows share this driver.
     private enum ProfileCover: String, Identifiable {
-        case onboardingDemo, firstRunHome
+        case onboardingDemo, firstRunHome, glance
         var id: String { rawValue }
     }
 
@@ -74,6 +76,8 @@ struct ProfileView: View {
             switch cover {
             case .onboardingDemo:
                 OnboardingReplayDemo(onDismiss: { activeCover = nil })
+            case .glance:
+                GlanceLab(onDismiss: { activeCover = nil })
             case .firstRunHome:
                 // The real home, remounted from its first-run state: worm crawls
                 // in, then the time-of-day picker. Uses the real worm/progression,
@@ -86,6 +90,18 @@ struct ProfileView: View {
     /// Reset the first-run gates so home replays from the delivery-time step, then
     /// present a fresh home. Progression drops back to base and the chosen-time
     /// flag clears, which is what makes the picker (and the worm's crawl-in) show.
+    /// The real first run again, from the top. Leave the profile first so the
+    /// root swaps to onboarding with nothing pushed on top of it.
+    private func restartFirstRun() {
+        dismiss()
+        Task {
+            try? await Task.sleep(for: .seconds(0.4))
+            profile.clear()
+            progression.reset()
+            DevFlags.restartFirstRun()
+        }
+    }
+
     private func reloadFirstRunHome() {
         UserDefaults.standard.removeObject(forKey: NodeProgression.hasChosenDeliveryTimeKey)
         progression.reset()
@@ -115,6 +131,31 @@ struct ProfileView: View {
             metric("Private read", profile.read == nil ? "Empty" : "Ready")
             NavigationLink(value: NodeRoute.profileChat) {
                 Label("Chat", systemImage: "bubble.left.and.bubble.right")
+            }
+            Button {
+                Haptics.impact(.medium)
+                activeCover = .glance
+            } label: {
+                Label("Rerun Spotify glance", systemImage: "eye")
+            }
+            .disabled(!spotify.isAuthorized)
+            Button(role: .destructive) {
+                Haptics.impact(.medium)
+                DevFlags.clearFinds()
+                clearedFinds = true
+            } label: {
+                Label(clearedFinds ? "Finds cleared: relaunch the app" : "Clear finds (dev)", systemImage: "trash")
+            }
+            Button(role: .destructive) {
+                Haptics.impact(.medium)
+                confirmRestartFirstRun = true
+            } label: {
+                Label("Restart onboarding (real)", systemImage: "arrow.uturn.backward.circle")
+            }
+            .confirmationDialog("Restart onboarding?", isPresented: $confirmRestartFirstRun, titleVisibility: .visible) {
+                Button("Restart", role: .destructive) { restartFirstRun() }
+            } message: {
+                Text("Clears the first run, the delivery time, today's dig and the taste profile, then starts over with a real Spotify connect.")
             }
             Button {
                 Haptics.impact(.medium)
@@ -955,6 +996,89 @@ struct ProfileView: View {
 /// The real first-run home, remounted. A fresh `WormHomeView` (so it replays the
 /// forest build + worm crawl) on the real worm-name key; with the delivery-time
 /// flag cleared beforehand, it lands on the time-of-day picker just like FTUE.
+/// Worm's onboarding glance on its own, for reviewing the writing: the same
+/// fetch, server call and `GlanceReveal` the first run uses, rerunnable, with
+/// the round-trip time. Top lists are fetched once and reused, so "again" only
+/// rewrites the lines.
+private struct GlanceLab: View {
+    var onDismiss: () -> Void
+    @Environment(SpotifyMusicNode.self) private var spotify
+    @State private var lists: SpotifyMusicNode.GlanceLists?
+    @State private var glance: WormAPI.Glance?
+    @State private var beats = 0
+    @State private var running = false
+    @State private var status = ""
+    private let paper = Color(red: 0.97, green: 0.96, blue: 0.93)
+    private let ink = Color.black
+
+    var body: some View {
+        ZStack {
+            paper.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text(status)
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.4))
+                    Spacer()
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(ink.opacity(0.6))
+                            .frame(width: 36, height: 36)
+                            .background(ink.opacity(0.08), in: Circle())
+                    }
+                    .accessibilityLabel("Close")
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+
+                Spacer(minLength: 34)
+                ZStack {
+                    if let glance, beats > 0, let lists {
+                        GlanceReveal(glance: glance, beats: beats, faces: GlanceReveal.faces(from: lists), ink: ink)
+                    } else {
+                        ProgressView().opacity(running ? 1 : 0)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Button(action: { Task { await run() } }) {
+                    Text(running ? "reading…" : "again")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(paper)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(ink, in: Capsule())
+                }
+                .disabled(running)
+                .padding(.horizontal, 32)
+                .padding(.bottom, 24)
+            }
+        }
+        .task { await run() }
+    }
+
+    private func run() async {
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        withAnimation(.easeOut(duration: 0.2)) { beats = 0 }
+        let start = Date()
+        if lists == nil {
+            status = "fetching your top lists…"
+            lists = await spotify.fetchGlanceLists()
+        }
+        guard let lists else { status = "couldn't read Spotify"; return }
+        status = "writing…"
+        guard let fresh = await WormAPI.glance(lists) else { status = "the glance call failed"; return }
+        status = String(format: "%.1fs", Date().timeIntervalSince(start))
+        // The latest read is what picks get explained against.
+        UserDefaults.standard.set(fresh.summary, forKey: DevFlags.glanceKey)
+        glance = fresh
+        await GlanceReveal.play(fresh, live: { !Task.isCancelled }) { beats = $0 }
+    }
+}
+
 private struct FirstRunHomeReplay: View {
     let onDismiss: () -> Void
     @Environment(\.dismiss) private var dismiss

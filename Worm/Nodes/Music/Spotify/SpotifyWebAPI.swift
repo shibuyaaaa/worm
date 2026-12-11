@@ -167,6 +167,29 @@ struct SpotifyWebAPI {
 
     // MARK: Profile & playback
 
+    /// A new private playlist in the user's library; returns its id and link.
+    func createPlaylist(accessToken: String, userID: String, name: String, description: String) async throws -> (id: String, url: URL?) {
+        struct Created: Decodable { let id: String; let externalUrls: [String: String]? }
+        var request = authorizedRequest(path: "/users/\(userID)/playlists", accessToken: accessToken)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["name": name, "description": description, "public": false])
+        let created = try await decode(Created.self, from: request)
+        return (created.id, created.externalUrls?["spotify"].flatMap(URL.init(string:)))
+    }
+
+    /// Append tracks (spotify:track:… URIs, at most 100 per call) to a playlist.
+    func addTracks(accessToken: String, playlistID: String, uris: [String]) async throws {
+        struct Snapshot: Decodable { let snapshotId: String? }
+        for chunk in stride(from: 0, to: uris.count, by: 100).map({ Array(uris[$0..<min($0 + 100, uris.count)]) }) {
+            var request = authorizedRequest(path: "/playlists/\(playlistID)/tracks", accessToken: accessToken)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["uris": chunk])
+            _ = try await decode(Snapshot.self, from: request)
+        }
+    }
+
     func fetchCurrentUser(accessToken: String) async throws -> SpotifyUserProfile {
         try await decode(SpotifyUserProfile.self, from: authorizedRequest(path: "/me", accessToken: accessToken))
     }
