@@ -152,6 +152,16 @@ final class DigCycleCoordinator {
 
     /// Songs that left the feed some other way (saved or removed before this
     /// was tracked): drop them from the feed and never add them again.
+    /// How many songs a day they chose in onboarding, 1 to 5 (default 3). Sent
+    /// with every profile upload; the server digs that many.
+    nonisolated static let songsPerDayKey = "worm.songsPerDay"
+    nonisolated static var songsPerDay: Int {
+        let n = UserDefaults.standard.integer(forKey: songsPerDayKey)
+        return (1...5).contains(n) ? n : 3
+    }
+    /// Picks that make a delivery ready: all of them up to three (the server's rule).
+    nonisolated static var readyCount: Int { min(3, songsPerDay) }
+
     func forget(_ keys: Set<String>) {
         let fresh = keys.subtracting(goneKeys)
         guard !fresh.isEmpty else { return }
@@ -261,7 +271,7 @@ final class DigCycleCoordinator {
         testDeadline: TimeInterval = 0,
         now: Date = .now
     ) -> Bool {
-        guard !revealDate.isEmpty, recommendations.count >= 3 else { return false }
+        guard !revealDate.isEmpty, recommendations.count >= Self.readyCount else { return false }
         if testDeadline > 0 {
             return Date(timeIntervalSinceReferenceDate: testDeadline) <= now
         }

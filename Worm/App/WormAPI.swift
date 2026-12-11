@@ -174,6 +174,7 @@ enum WormAPI {
             "timezone": TimeZone.current.identifier,
         ]
         if let wormName, !wormName.isEmpty { body["wormName"] = wormName }
+        body["songsPerDay"] = DigCycleCoordinator.songsPerDay
         if let nodes, !nodes.isEmpty,
            let data = try? JSONEncoder().encode(nodes),
            let obj = try? JSONSerialization.jsonObject(with: data) {

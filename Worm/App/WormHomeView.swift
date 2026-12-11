@@ -28,6 +28,8 @@ struct WormHomeView: View {
     @AppStorage(NodeProgression.deliveryTestDeadlineKey) private var deliveryTestDeadlineRaw: Double = 0
     // The delivery-time wheel's live selection (defaults to 8:00 pm).
     @State private var pickerHour12 = 8
+    /// How many songs a day, chosen in the first delivery step.
+    @AppStorage(DigCycleCoordinator.songsPerDayKey) private var songsPerDay = 3
     @State private var pickerMinute = 0
     @State private var pickerIsPM = true
     /// Continuous hour24 the picker reports as it scrolls; drives the live sky and
@@ -152,10 +154,12 @@ struct WormHomeView: View {
 
     private var wormColor: Color { progression.state.activeCosmetic?.wormColor ?? ink }
     private var wormEyeColor: Color { progression.state.activeCosmetic?.eyeColor ?? paper }
-    private let wormEntranceDelay = 0.35
-    private let wormEntranceDuration = 6.0
-    private let wormEntranceSettleDuration = 0.7
-    private let forestBuildDuration = 1.9
+    // The room and the worm drop in together; testers found the old crawl-in
+    // (a 1.9s build, then a 6s crawl) too long a beat (2026-12-11).
+    private let wormEntranceDelay = 0.1
+    private let wormEntranceDuration = 0.5
+    private let wormEntranceSettleDuration = 0.6
+    private let forestBuildDuration = 0.75
     private let buildsForestOnEntry: Bool
     private let forestBuildDelay: Double
     /// Preview-only entry state. This keeps the dedicated canvas on the actual
@@ -533,14 +537,19 @@ struct WormHomeView: View {
                             .zIndex(3)
                     }
 
-                    // Step 0 — what he'll do each day, before asking when.
+                    // Step 0 — how many songs a day, before asking when.
                     if deliveryFlow == .intro {
                         deliveryInterstitialCopy(
-                            title: "\(wormDisplayName ?? "your worm") will find you three songs every day.",
-                            body: "you pick when he brings them.",
-                            at: CGPoint(x: W / 2, y: H * 0.30)
+                            title: "how many songs a day should \(wormDisplayName ?? "your worm") find you?",
+                            body: "you'll pick when he brings them next.",
+                            at: CGPoint(x: W / 2, y: H * 0.27)
                         )
                         .zIndex(5)
+
+                        songCountPicker
+                            .position(x: W / 2, y: H * 0.47)
+                            .transition(.opacity)
+                            .zIndex(5)
 
                         filledCTA("ok") {
                             Haptics.impact(.medium)
@@ -1139,6 +1148,31 @@ struct WormHomeView: View {
         .transition(.opacity)
     }
 
+    /// One to five songs a day: five round buttons on the sky, the chosen one filled.
+    private var songCountPicker: some View {
+        let fg = DeliveryTimeBackdrop.foreground(at: pickerLiveTime)
+        let on = DeliveryTimeBackdrop.onForeground(at: pickerLiveTime)
+        return HStack(spacing: 12) {
+            ForEach(1...5, id: \.self) { n in
+                Button {
+                    Haptics.impact(.light)
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { songsPerDay = n }
+                } label: {
+                    Text("\(n)")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(songsPerDay == n ? on : fg)
+                        .frame(width: 52, height: 52)
+                        .background(songsPerDay == n ? fg : fg.opacity(0.12), in: Circle())
+                        .overlay(Circle().stroke(fg.opacity(songsPerDay == n ? 0 : 0.5), lineWidth: 1.5))
+                        .scaleEffect(songsPerDay == n ? 1.08 : 1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(n) song\(n == 1 ? "" : "s") a day")
+                .accessibilityAddTraits(songsPerDay == n ? .isSelected : [])
+            }
+        }
+    }
+
     /// The shared filled pill CTA used in the delivery flow (adaptive fill + label).
     private func filledCTA(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1282,11 +1316,12 @@ struct WormHomeView: View {
             try? await Task.sleep(for: .seconds(max(0.10, forestBuildDelay)))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeInOut(duration: forestBuildDuration)) {
+                withAnimation(.spring(duration: forestBuildDuration, bounce: 0.3)) {
                     forestBuildProgress = 1
                 }
             }
-            try? await Task.sleep(for: .seconds(forestBuildDuration))
+            // The worm falls in while the room is still landing.
+            try? await Task.sleep(for: .seconds(forestBuildDuration * 0.45))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 withAnimation(.easeOut(duration: 0.28)) {
@@ -1389,11 +1424,9 @@ struct WormHomeView: View {
             try? await Task.sleep(for: .seconds(wormEntranceDelay))
             await MainActor.run {
                 entranceStart = Date().timeIntervalSinceReferenceDate
-                Haptics.impact(.medium)
             }
-            try? await Task.sleep(for: .seconds(1.45))
-            await MainActor.run { Haptics.impact(.light, intensity: 0.6) }
-            try? await Task.sleep(for: .seconds(max(0, wormEntranceDuration - 1.45)))
+            try? await Task.sleep(for: .seconds(wormEntranceDuration))
+            await MainActor.run { Haptics.impact(.medium) }   // he lands
 
             try? await Task.sleep(for: .seconds(wormEntranceSettleDuration))
 
@@ -1486,9 +1519,10 @@ struct WormHomeView: View {
     }
 
     /// The one persistent size. Home starts exactly where onboarding finished;
-    /// each claimed meal advances the same durable growth step.
+    /// each claimed meal advances the same durable growth step: every apple, and
+    /// everything they've told him in "+".
     private var earnedSize: Worm.Size {
-        Worm.Size.earned(completedMeals: progression.state.completedEntryIDs.count)
+        Worm.Size.earned(completedMeals: progression.state.completedEntryIDs.count + memory.notes.count)
     }
 
     // MARK: - Morsels (food drifts in for whatever he hasn't eaten yet)
@@ -1634,7 +1668,7 @@ struct WormHomeView: View {
         }
         // A completed timer is not a completed dig. Stay on the digging surface
         // until three real backend recommendations have actually arrived.
-        guard digCycle.recommendations.count >= 3 else {
+        guard digCycle.recommendations.count >= DigCycleCoordinator.readyCount else {
             syncFromBackend()
             return
         }
@@ -2199,7 +2233,7 @@ struct WormHomeView: View {
             await digCycle.forceReveal(input: input)
             await MainActor.run {
                 defer { debugRevealInFlight = false }
-                guard digCycle.recommendations.count >= 3 else {
+                guard digCycle.recommendations.count >= DigCycleCoordinator.readyCount else {
                     withAnimation(.easeInOut(duration: 0.3)) { deliveryFlow = .waiting }
                     return
                 }
@@ -3113,22 +3147,14 @@ private struct HomeWorm: View {
                 if let start = entranceStart {
                     let dt = max(0, t - start)
                     if dt < crawlDuration {
-                        centerline = Self.inchwormEntranceCenterline(
-                            restCenter: restCenter,
-                            length: length,
-                            thickness: thickness,
-                            elapsed: dt,
-                            duration: crawlDuration
-                        )
-                        // Travel is already the canonical head-reach/tail-gather
-                        // gait. Do not layer a second travelling hump over it.
+                        // He falls straight into the middle of the room.
+                        let p = dt / crawlDuration
+                        center.y -= CGFloat(1 - p * p) * Self.dropHeight
+                        centerline = Worm.straightCenterline(center: center, length: length)
                         gaitWeights = Array(repeating: 0, count: centerline.count)
                     } else {
                         isEntering = false
-                        let settle = dt - crawlDuration
-                        if settle > 0, settle < settleDuration {
-                            center.x += CGFloat(sin(settle / settleDuration * .pi) * exp(-settle * 3.0)) * 7
-                        }
+                        center.y -= Self.landingBounce(dt - crawlDuration, settleDuration)
                         centerline = Worm.straightCenterline(center: center, length: length)
                     }
                 } else {
@@ -3205,13 +3231,19 @@ private struct HomeWorm: View {
         return time - entranceStart >= entranceDuration
     }
 
+    /// How far above his spot he starts falling from.
+    private static let dropHeight: CGFloat = 260
+
+    /// The little bounce after he lands: one hop that dies away.
+    private static func landingBounce(_ settle: Double, _ duration: Double) -> CGFloat {
+        guard settle > 0, settle < duration else { return 0 }
+        return CGFloat(abs(sin(settle / duration * .pi * 2)) * exp(-settle * 5.0)) * 14
+    }
+
     private func restingCenter(at time: Double) -> CGPoint {
         guard let start = entranceStart, time - start >= entranceDuration else { return restCenter }
         var center = restCenter
-        let settle = time - start - entranceDuration
-        if settle > 0, settle < settleDuration {
-            center.x += CGFloat(sin(settle / settleDuration * .pi) * exp(-settle * 3.0)) * 7
-        }
+        center.y -= Self.landingBounce(time - start - entranceDuration, settleDuration)
         if let gulpStart {
             let hop = time - gulpStart - 0.22
             if hop > 0, hop < 0.55 {
@@ -3256,19 +3288,12 @@ private struct HomeWorm: View {
         if let start = entranceStart {
             let dt = max(0, time - start)
             if dt < entranceDuration {
-                centerline = inchwormEntranceCenterline(
-                    restCenter: restCenter,
-                    length: length,
-                    thickness: thickness,
-                    elapsed: dt,
-                    duration: entranceDuration
-                )
+                let p = dt / entranceDuration
+                center.y -= CGFloat(1 - p * p) * dropHeight
+                centerline = Worm.straightCenterline(center: center, length: length)
             } else {
                 isEntering = false
-                let settle = dt - entranceDuration
-                if settle > 0, settle < settleDuration {
-                    center.x += CGFloat(sin(settle / settleDuration * .pi) * exp(-settle * 3.0)) * 7
-                }
+                center.y -= landingBounce(dt - entranceDuration, settleDuration)
                 centerline = Worm.straightCenterline(center: center, length: length)
             }
         } else {
@@ -3290,26 +3315,6 @@ private struct HomeWorm: View {
         }
 
         return centerline.last ?? restCenter
-    }
-
-    /// True inchworm entrance: head reaches forward while the tail anchors, then
-    /// the tail catches up under an arched body.
-    private static func inchwormEntranceCenterline(
-        restCenter: CGPoint,
-        length: CGFloat,
-        thickness: CGFloat,
-        elapsed: Double,
-        duration: Double
-    ) -> [CGPoint] {
-        let hiddenHead = -max(96, thickness * 5)
-        let hiddenCenter = CGPoint(x: hiddenHead - length / 2, y: restCenter.y)
-        return Worm.crawlCenterline(
-            along: [hiddenCenter, restCenter],
-            size: Worm.Size(length: length, thickness: thickness),
-            progress: elapsed / max(duration, 0.001),
-            seed: 11,
-            settlesAtEnd: true
-        )
     }
 
     private static func hiddenCenterline(restCenter: CGPoint, length: CGFloat, thickness: CGFloat) -> [CGPoint] {

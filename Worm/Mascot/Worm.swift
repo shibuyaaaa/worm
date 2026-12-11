@@ -45,22 +45,28 @@ struct Worm {
         var length: CGFloat
         var thickness: CGFloat
 
+        // He starts small and stays small through onboarding, so there's a
+        // long way to grow: every meal after (an apple, anything said to him)
+        // adds a little. Testers found him too big too soon (2026-12-11).
         static let seed = Size(length: 15, thickness: 16)
-        static let afterSelfie = Size(length: 30, thickness: 16)
-        static let afterMusic = Size(length: 118, thickness: 16)
+        static let afterSelfie = Size(length: 22, thickness: 16)
+        static let afterMusic = Size(length: 36, thickness: 16)
+
+        /// Length and thickness one meal adds.
+        static let mealGrowth = (length: CGFloat(10), thickness: CGFloat(0.3))
 
         /// Home begins at the exact size onboarding finished with. Every claimed
         /// meal adds one durable growth step, so relaunches never shrink him.
         static func earned(completedMeals: Int) -> Size {
             let meals = CGFloat(max(0, completedMeals))
             return Size(
-                length: afterMusic.length + meals * 34,
-                thickness: afterMusic.thickness + meals
+                length: afterMusic.length + meals * mealGrowth.length,
+                thickness: afterMusic.thickness + meals * mealGrowth.thickness
             )
         }
 
         var afterNextMeal: Size {
-            Size(length: length + 34, thickness: thickness + 1)
+            Size(length: length + Self.mealGrowth.length, thickness: thickness + Self.mealGrowth.thickness)
         }
 
         func interpolated(to target: Size, progress: CGFloat) -> Size {
