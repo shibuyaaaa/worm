@@ -166,7 +166,7 @@ struct WrigglingWorm: View {
                 w.thickness = thickness
                 let n = 24
                 let x0 = size.width / 2 - length / 2
-                let midY = size.height * 0.62
+                let midY = size.height * 0.5   // level with the text beside him
                 let points = (0..<n).map { i -> CGPoint in
                     let u = Double(i) / Double(n - 1)
                     // A travelling wave, stronger toward the head, plus a slow
