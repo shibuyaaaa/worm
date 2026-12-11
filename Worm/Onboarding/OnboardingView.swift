@@ -918,12 +918,11 @@ private struct MusicConnectionMorsel: View {
     let ink: Color
     let paper: Color
 
-    // The food apple carrying the Spotify mark: the worm eats what you gave it,
-    // so onboarding teaches the same "tap to eat" grammar the home morsel uses.
+    // The Spotify icon itself, big: the worm eats what you gave it.
     var body: some View {
-        MarkedAppleView(size: 62, paper: paper) {
-            SpotifyMark().padding(4)
-        }
+        SpotifyMark()
+            .frame(width: 84, height: 84)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
     }
 }
 
