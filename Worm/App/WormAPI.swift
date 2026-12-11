@@ -260,6 +260,8 @@ enum WormAPI {
     struct AskFacet: Codable, Hashable { let name: String; let summary: String }
     struct AskResponse: Codable {
         let kind: String        // "playlist" | "find" | "facet" | "note"
+        /// One emoji for what they said, for the worm to eat.
+        var emoji: String? = nil
         let target: String?     // for a find: "tracks" | "track" | "artist" | "album"
         let subject: AskSubject?
         let facet: AskFacet?
@@ -268,8 +270,11 @@ enum WormAPI {
         let tracks: [AskTrack]
     }
 
-    static func ask(_ text: String) async -> AskResponse? {
-        guard let data = await send(path: "/worm/ask", method: "POST", json: ["deviceId": deviceID, "text": text]) else { return nil }
+    /// `photo`: a JPEG from the chat's camera, with the words or instead of them.
+    static func ask(_ text: String, photo: Data? = nil) async -> AskResponse? {
+        var body: [String: Any] = ["deviceId": deviceID, "text": text]
+        if let photo { body["image"] = photo.base64EncodedString() }
+        guard let data = await send(path: "/worm/ask", method: "POST", json: body) else { return nil }
         return try? JSONDecoder().decode(AskResponse.self, from: data)
     }
 

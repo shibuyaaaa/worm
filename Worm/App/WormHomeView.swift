@@ -49,7 +49,12 @@ struct WormHomeView: View {
     @State private var memory = WormMemory()
     /// The digging screen's two views: Worm working + finds, or saved tracks.
     @State private var homeTab: HomeTab = .worm
-    @State private var noteSheetVisible = false
+    /// The words in the chat with Worm (the finds are in `digCycle`).
+    @State private var chat = ChatLog()
+    /// The emoji Worm last ate, for the status bar; a new id feeds him again.
+    @State private var meal: (id: UUID, emoji: String)?
+    /// The full digging log, opened from the status bar.
+    @State private var logSheetVisible = false
     /// The "saved" acknowledgement that pops above the tab bar.
     @State private var savedToastVisible = false
     @State private var savedToastTask: Task<Void, Never>?
@@ -274,30 +279,41 @@ struct WormHomeView: View {
                             ink: ink,
                             onUnsave: { song in withAnimation { memory.unsave(song) }; uploadMemory() },
                             onTogglePreview: togglePreview,
-                            onOpenInSpotify: openInSpotify
+                            onOpenInSpotify: openInSpotify,
+                            notes: memory.notes,
+                            onForget: { note in withAnimation { memory.deleteNote(note) }; uploadMemory() },
+                            onBack: { withAnimation(.easeInOut(duration: 0.25)) { homeTab = .worm } }
                         )
-                        .padding(.top, 16)
                         .frame(width: W, height: H, alignment: .top)
                         .background(paper)
                         .transition(.opacity)
                         .zIndex(2)
                     } else if showsDiggingSurface {
-                        let hasFinds = !digCycle.finds.isEmpty
+                        // The chat with Worm: what he's doing in one line at the
+                        // top, the conversation and his finds below, and the
+                        // composer floating at the bottom.
+                        let hasFinds = !digCycle.finds.isEmpty || !chat.entries.isEmpty
                         VStack(spacing: 0) {
-                            DiggingLogView(
+                            WormStatusBar(
+                                ink: ink,
+                                paper: paper,
+                                wormName: wormDisplayName ?? "worm",
                                 deliveryHour: deliveryHour,
                                 deliveryMinute: deliveryMinute,
-                                previewFast: previewsDiggingState,
-                                onHeaderUnderlapChange: { waitingHeaderHasUnderlap = $0 }
+                                digStart: digStartRaw,
+                                override: chat.isReplying ? "reading what you said"
+                                    : digCycle.isDiggingFirstFinds ? "digging up your first finds" : nil,
+                                meal: meal,
+                                onOpenLog: { logSheetVisible = true }
                             )
-                            .frame(height: min(360, H * 0.42))
+                            Rectangle()
+                                .fill(ink.opacity(0.08))
+                                .frame(height: 0.7)
 
                             if hasFinds {
-                                Rectangle()
-                                    .fill(ink.opacity(0.12))
-                                    .frame(height: 0.7)
                                 FindsListView(
                                     batches: digCycle.finds,
+                                    chat: chat,
                                     playingSongKey: playingSongKey,
                                     ink: ink,
                                     isSaved: { memory.isSaved($0) },
@@ -306,14 +322,15 @@ struct WormHomeView: View {
                                     onTogglePreview: togglePreview,
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
-                                    makingPlaylistFor: makingPlaylistFor
+                                    makingPlaylistFor: makingPlaylistFor,
+                                    bottomInset: 84 + composerLift
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .padding(.bottom, 80)
+                                    .padding(.bottom, 80 + composerLift)
                             }
                         }
                         .frame(width: W, height: H, alignment: .top)
@@ -770,19 +787,33 @@ struct WormHomeView: View {
         .overlay(alignment: .bottom) {
             if showsDiggingSurface, !diggingInfoVisible, !digInitializationVisible {
                 VStack(spacing: 10) {
-                    if savedToastVisible {
+                    if savedToastVisible, homeTab == .worm {
                         savedToast
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    homeTabBar
+                    if homeTab == .worm {
+                        ChatComposer(
+                            ink: ink,
+                            paper: paper,
+                            wormName: wormDisplayName ?? "worm",
+                            isBusy: chat.isReplying,
+                            onSend: { text, photo in sendToWorm(text, photo: photo) },
+                            onHeard: { heard in
+                                sendToWorm("find me more like \"\(heard.title)\" by \(heard.artist)", heard: heard)
+                            },
+                            onSaved: { withAnimation(.easeInOut(duration: 0.25)) { homeTab = .saved } }
+                        )
+                    }
                 }
-                .padding(.bottom, 10)
+                .offset(y: -composerLift)
                 .animation(.spring(response: 0.4, dampingFraction: 0.82), value: savedToastVisible)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .sheet(isPresented: $noteSheetVisible) {
-            WormNoteSheet(memory: memory, ink: ink, paper: paper, wormName: wormDisplayName ?? "worm", onSend: askWorm)
+        .sheet(isPresented: $logSheetVisible) {
+            DiggingLogView(deliveryHour: deliveryHour, deliveryMinute: deliveryMinute)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .overlay {
             if showsDiggingSurface, diggingInfoVisible {
@@ -1937,70 +1968,56 @@ struct WormHomeView: View {
 
     // MARK: - Tabs, saves and memory
 
-    /// worm · saved · +
-    private var homeTabBar: some View {
-        HStack(spacing: 4) {
-            tabButton(wormDisplayName ?? "worm", tab: .worm)
-            tabButton("saved", tab: .saved)
-            Button {
-                Haptics.impact(.light)
-                noteSheetVisible = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(ink)
-                    .frame(width: 44, height: 40)
+    /// How far the composer rises for the keyboard (the screen ignores the
+    /// keyboard's safe area, so the chat lifts it by hand).
+    private var composerLift: CGFloat {
+        max(0, keyboardHeight - (UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.safeAreaInsets.bottom }.first ?? 0))
+    }
+
+    /// Something they sent in the chat: it shows as their message right away,
+    /// Worm's typing dots follow, then his reply (and anything he dug up), and
+    /// he eats the emoji he picked for it.
+    private func sendToWorm(_ text: String, photo: UIImage? = nil, heard: ChatLog.Entry.Heard? = nil) {
+        let after = digCycle.finds.last?.id
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+            chat.say(heard == nil ? text : "", photo: photo, heard: heard, after: after)
+        }
+        Task {
+            let jpeg = photo.flatMap { ChatLog.jpeg($0) }
+            let answer = await askWorm(text, photo: jpeg)
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                chat.reply(answer.reply, emoji: answer.emoji, batchID: answer.batchID, after: after)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Tell \(wormDisplayName ?? "worm") something")
+            if let emoji = answer.emoji { meal = (UUID(), emoji) }
         }
-        .padding(4)
-        .liquidGlass(in: Capsule())
     }
 
-    private func tabButton(_ title: String, tab: HomeTab) -> some View {
-        let selected = homeTab == tab
-        return Button {
-            guard !selected else { return }
-            Haptics.impact(.light)
-            withAnimation(.easeInOut(duration: 0.25)) { homeTab = tab }
-        } label: {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .foregroundStyle(selected ? paper : ink.opacity(0.7))
-                .padding(.horizontal, 18)
-                .frame(height: 40)
-                .background(selected ? ink : Color.clear, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// "+": the server reads it. A playlist or "find me" ask comes back as real
-    /// tracks, added under the ask at the bottom of the finds (and made into a
-    /// Spotify playlist when asked for one); anything else is a note. Every ask is
-    /// remembered. Returns Worm's reply for the sheet.
-    private func askWorm(_ raw: String) async -> String {
+    /// The server reads what they sent. A playlist or find comes back as real
+    /// tracks, added to the thread under their message (and made into a Spotify
+    /// playlist when asked for one); anything else is a note. Every message is
+    /// remembered, and feeds the worm.
+    private func askWorm(_ raw: String, photo: Data? = nil) async -> (reply: String, emoji: String?, batchID: String?) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "" }
-        guard let response = await WormAPI.ask(text) else {
-            memory.addNote(text)
-            uploadMemory()
-            return "couldn't dig for that right now, but i'll remember it"
+        guard !text.isEmpty || photo != nil else { return ("", nil, nil) }
+        guard let response = await WormAPI.ask(text, photo: photo) else {
+            if !text.isEmpty { memory.addNote(text); uploadMemory() }
+            return ("couldn't dig for that right now, but i'll remember it", nil, nil)
         }
+        let said = text.isEmpty ? "a photo: \(response.title)" : text
         guard response.kind != "note" else {
-            memory.addNote(text)
+            memory.addNote(said)
             uploadMemory()
-            return response.reply
+            return (response.reply, response.emoji, nil)
         }
-        memory.addNote(response.kind == "facet" ? "wants to get into: \(text)" : "asked for: \(text)")
+        memory.addNote(response.kind == "facet" ? "wants to get into: \(said)" : "asked for: \(said)")
         uploadMemory()
         let songs = response.tracks.map {
             FoundSong(title: $0.title, artist: $0.artist, artwork: $0.artworkUrl,
                       spotifyURL: $0.spotifyUrl ?? "https://open.spotify.com/track/\($0.spotifyId)",
                       previewURL: $0.previewUrl, why: $0.why)
         }
-        guard !songs.isEmpty else { return "dug around but nothing new fit that yet. i'll keep it in mind" }
+        guard !songs.isEmpty else { return ("dug around but nothing new fit that yet. i'll keep it in mind", response.emoji, nil) }
         var batchID: String?
         withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
             batchID = digCycle.addRequestBatch(title: response.title, kind: response.kind, subject: response.subject, facet: response.facet, songs: songs)
@@ -2010,7 +2027,7 @@ struct WormHomeView: View {
            let batch = digCycle.finds.first(where: { $0.id == batchID }) {
             await makePlaylist(batch)
         }
-        return response.reply
+        return (response.reply, response.emoji, batchID)
     }
 
     /// The playlist button on an asked-for batch: open it if made, else make it
@@ -2063,7 +2080,7 @@ struct WormHomeView: View {
             HStack(spacing: 8) {
                 Image(systemName: "heart.fill")
                     .foregroundStyle(Color(red: 0.86, green: 0.2, blue: 0.27))
-                Text("saved. it's in your saved tab")
+                Text("saved. tap the heart to see it")
                     .foregroundStyle(ink)
             }
             .font(.system(size: 14, weight: .semibold, design: .rounded))
