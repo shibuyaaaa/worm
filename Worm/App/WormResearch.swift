@@ -70,11 +70,37 @@ struct ResearchSeeds: Equatable {
 }
 
 enum ResearchScript {
-    /// Seconds each step stays up.
-    static let stepSeconds = 4.2
+    /// Seconds between steps. Every step since the dig began stays in the chat.
+    static let stepSeconds = 9.0
+
+    /// Every seventh beat Worm says something in his own words instead of a step.
+    static func isRemark(_ index: Int) -> Bool { index % 7 == 0 }
+
+    /// A first-person aside between steps, like a researcher thinking aloud.
+    static func remark(index: Int, seeds: ResearchSeeds) -> String {
+        var rng = SplitMix(seed: UInt64(truncatingIfNeeded: index) &* 0xD1B54A32D192ED03)
+        let s = Picks(seeds: seeds, rng: &rng)
+        let lines = [
+            "i'll start with what you've had on repeat and work outward",
+            "\(s.artist) keeps coming up. pulling on that thread",
+            "that one's close, but too polished for you. moving on",
+            "a few names in here i don't know yet. following them",
+            "\(s.album) has more people behind it than the credits let on",
+            "found a corner of \(s.genre) you haven't been near. listening closer",
+            "nothing here you'd already know. good sign",
+            "\(s.otherArtist) fans keep pointing at the same two records",
+            "narrowing it down. keeping the ones with the most bite",
+        ]
+        return lines[Int(rng.next() % UInt64(lines.count))].lowercased()
+    }
+
+    static func index(at date: Date) -> Int { Int(date.timeIntervalSinceReferenceDate / stepSeconds) }
 
     static func step(at date: Date, seeds: ResearchSeeds) -> ResearchStep {
-        let index = Int(date.timeIntervalSinceReferenceDate / stepSeconds)
+        step(index: index(at: date), seeds: seeds)
+    }
+
+    static func step(index: Int, seeds: ResearchSeeds) -> ResearchStep {
         var rng = SplitMix(seed: UInt64(truncatingIfNeeded: index) &* 0x9E3779B97F4A7C15)
         let s = Picks(seeds: seeds, rng: &rng)
         let pick = Int(rng.next() % UInt64(templates.count))

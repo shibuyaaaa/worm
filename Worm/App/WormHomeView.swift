@@ -53,8 +53,6 @@ struct WormHomeView: View {
     @State private var chat = ChatLog()
     /// The emoji Worm last ate, for the status bar; a new id feeds him again.
     @State private var meal: (id: UUID, emoji: String)?
-    /// The full digging log, opened from the status bar.
-    @State private var logSheetVisible = false
     /// The "saved" acknowledgement that pops above the tab bar.
     @State private var savedToastVisible = false
     @State private var savedToastTask: Task<Void, Never>?
@@ -291,12 +289,14 @@ struct WormHomeView: View {
                     } else if showsDiggingSurface {
                         // The chat with Worm: the conversation and his finds, with
                         // the worm and what he's doing sitting on the composer.
-                        let hasFinds = !digCycle.finds.isEmpty || !chat.entries.isEmpty
+                        // Always the thread: before any finds it still holds his work.
+                        let hasFinds = true
                         VStack(spacing: 0) {
                             if hasFinds {
                                 FindsListView(
                                     batches: digCycle.finds,
                                     chat: chat,
+                                    work: (researchSeeds, Date(timeIntervalSinceReferenceDate: digStartRaw > 0 ? digStartRaw : Date().timeIntervalSinceReferenceDate)),
                                     playingSongKey: playingSongKey,
                                     ink: ink,
                                     isSaved: { memory.isSaved($0) },
@@ -306,14 +306,14 @@ struct WormHomeView: View {
                                     onOpenInSpotify: openInSpotify,
                                     onPlaylist: playlistAction,
                                     makingPlaylistFor: makingPlaylistFor,
-                                    bottomInset: 150 + composerLift
+                                    bottomInset: 140 + composerLift
                                 )
                                 .background(paper)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                             } else {
                                 noFindsYet
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .padding(.bottom, 150 + composerLift)
+                                    .padding(.bottom, 140 + composerLift)
                             }
                         }
                         .frame(width: W, height: H, alignment: .top)
@@ -782,8 +782,7 @@ struct WormHomeView: View {
                             wormName: wormDisplayName ?? "worm",
                             seeds: researchSeeds,
                             override: chat.isReplying ? "reading what you said" : nil,
-                            meal: meal,
-                            onOpenLog: { logSheetVisible = true }
+                            meal: meal
                         )
                         .background(paper.opacity(0.96))
                         ChatComposer(
@@ -804,11 +803,6 @@ struct WormHomeView: View {
                 .animation(.spring(response: 0.4, dampingFraction: 0.82), value: savedToastVisible)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-        }
-        .sheet(isPresented: $logSheetVisible) {
-            DiggingLogView(deliveryHour: deliveryHour, deliveryMinute: deliveryMinute)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
         }
         .overlay {
             if showsDiggingSurface, diggingInfoVisible {

@@ -8,6 +8,8 @@ struct FindsListView: View {
     let batches: [DeliveredBatch]
     /// The words in the chat (see ChatLog); nil shows finds only.
     var chat: ChatLog? = nil
+    /// This dig's work so far (see WorkLog), shown after everything else.
+    var work: (seeds: ResearchSeeds, digStart: Date)? = nil
     let playingSongKey: String?
     let ink: Color
     let isSaved: (FoundSong) -> Bool
@@ -105,6 +107,12 @@ struct FindsListView: View {
                 // was swiped away entirely.
                 ForEach(trailingEntries) { entry in
                     ChatBubble(entry: entry, ink: ink).findListRow()
+                }
+                if let work {
+                    WorkLog(ink: ink, seeds: work.seeds, digStart: work.digStart)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
+                        .findListRow()
                 }
                 if chat?.isReplying == true {
                     HStack {

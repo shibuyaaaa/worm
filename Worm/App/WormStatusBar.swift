@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// Worm at work, sitting on the composer: he wriggles while he digs, and a
-/// thought bubble says what he's reading or listening to right now, one step
-/// at a time, with a thumbnail of the page (see WormResearch.swift). Tapping
-/// it opens the full log. When they say something, the emoji Worm picked for
-/// it drops in and he eats it.
+/// Worm at work, sitting on the composer: he wriggles while he digs, with the
+/// step he's on in grey beside him. Everything he's done this dig stays in the
+/// chat (see `WorkLog`). When they say something, the emoji Worm picked for it
+/// drops in and he eats it.
 struct WormStatusBar: View {
     let ink: Color
     let paper: Color
@@ -15,73 +14,45 @@ struct WormStatusBar: View {
     var override: String?
     /// The latest emoji to eat; a new id feeds him again.
     var meal: (id: UUID, emoji: String)?
-    var onOpenLog: () -> Void
 
     @State private var gulpStart: Double?
     @State private var food: String?
     @State private var foodFall: CGFloat = 0
 
     var body: some View {
-        Button(action: onOpenLog) {
-            HStack(alignment: .center, spacing: 8) {
-                ZStack {
-                    WrigglingWorm(color: ink, eyeColor: paper, gulpStart: gulpStart)
-                        .frame(width: 54, height: 40)
-                    if let food {
-                        Text(food)
-                            .font(.system(size: 20))
-                            .scaleEffect(1 - foodFall * 0.85)
-                            .offset(x: 16 - foodFall * 8, y: -24 + foodFall * 26)
-                            .opacity(1 - Double(max(0, foodFall - 0.8)) * 5)
-                    }
+        HStack(spacing: 8) {
+            ZStack {
+                WrigglingWorm(color: ink, eyeColor: paper, gulpStart: gulpStart)
+                    .frame(width: 54, height: 40)
+                if let food {
+                    Text(food)
+                        .font(.system(size: 20))
+                        .scaleEffect(1 - foodFall * 0.85)
+                        .offset(x: 16 - foodFall * 8, y: -24 + foodFall * 26)
+                        .opacity(1 - Double(max(0, foodFall - 0.8)) * 5)
                 }
-                .frame(width: 54, height: 40)
-
-                TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
-                    let step = override.map { ResearchStep(index: -1, source: nil, verb: $0, detail: "") }
-                        ?? ResearchScript.step(at: ctx.date, seeds: seeds)
-                    thought(step)
-                        .id(step.index)
-                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
-                                                removal: .opacity))
-                        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: step.index)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(wormName) is digging. Open the full log")
-        .onChange(of: meal?.id) { _, _ in feed() }
-    }
+            .frame(width: 54, height: 40)
 
-    /// The bubble: what he's doing, what exactly, and the page he's on.
-    private func thought(_ step: ResearchStep) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(step.verb)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ink.opacity(step.detail.isEmpty ? 0.75 : 0.5))
-                if !step.detail.isEmpty {
-                    Text(step.detail)
-                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                        .foregroundStyle(ink.opacity(0.85))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+                let now = ResearchScript.index(at: ctx.date)
+                let line = override ?? WorkLog.line(index: now, seeds: seeds)
+                Text(line + "…")
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .id(override == nil ? now : -1)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: now)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let source = step.source {
-                ResearchThumb(source: source)
-            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(minHeight: 60)
-        .background(ink.opacity(0.055), in: UnevenRoundedRectangle(
-            topLeadingRadius: 16, bottomLeadingRadius: 6, bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous))
+        .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(wormName) is digging")
+        .onChange(of: meal?.id) { _, _ in feed() }
     }
 
     /// The emoji drops onto him and he gulps it down.
@@ -96,6 +67,70 @@ struct WormStatusBar: View {
             Haptics.impact(.medium)
             try? await Task.sleep(for: .seconds(0.4))
             food = nil
+        }
+    }
+}
+
+/// Worm's work this dig, in the chat, the way an assistant shows its steps:
+/// grey "reading pitchfork's review of …" lines with a thumbnail of the page,
+/// and now and then a line in his own words. Nothing rotates away: every step
+/// since the dig began stays, the oldest folded into a count.
+struct WorkLog: View {
+    let ink: Color
+    let seeds: ResearchSeeds
+    /// When this dig began.
+    let digStart: Date
+    /// How many recent beats to show in full.
+    var shown = 10
+
+    /// The step at `index` as one line ("reading pitchfork: the review of …").
+    static func line(index: Int, seeds: ResearchSeeds) -> String {
+        let step = ResearchScript.step(index: index, seeds: seeds)
+        return step.detail.isEmpty ? step.verb : "\(step.verb): \(step.detail)"
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let first = ResearchScript.index(at: digStart)
+            // The beat in progress shows on the composer; the chat holds the done ones.
+            let last = ResearchScript.index(at: ctx.date) - 1
+            let start = max(first, last - shown + 1)
+            VStack(alignment: .leading, spacing: 10) {
+                if start > first {
+                    Text("\((start - first).formatted()) earlier steps")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(ink.opacity(0.4))
+                }
+                if last >= start {
+                    ForEach(start...last, id: \.self) { i in
+                        row(i).transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.easeOut(duration: 0.35), value: last)
+        }
+    }
+
+    @ViewBuilder private func row(_ i: Int) -> some View {
+        if ResearchScript.isRemark(i) {
+            Text(ResearchScript.remark(index: i, seeds: seeds))
+                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .foregroundStyle(ink.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            let step = ResearchScript.step(index: i, seeds: seeds)
+            HStack(alignment: .center, spacing: 10) {
+                (Text(step.detail.isEmpty ? step.verb : "\(step.verb) · \(step.detail)")
+                    + Text("  ›").foregroundColor(ink.opacity(0.3)))
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(ink.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let source = step.source {
+                    ResearchThumb(source: source, size: CGSize(width: 54, height: 36))
+                }
+            }
         }
     }
 }
