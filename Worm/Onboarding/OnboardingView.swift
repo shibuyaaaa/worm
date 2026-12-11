@@ -918,13 +918,12 @@ private struct MusicConnectionMorsel: View {
     let ink: Color
     let paper: Color
 
-    // The music node's food apple, so onboarding teaches the same "tap to eat"
-    // grammar the home morsel uses. Only the glyph fallback (music.note) shows
-    // until a real emblem is set for it.
-    private static let musicEntry = NodeCatalog.entry("apple-music") ?? NodeCatalog.source[0]
-
+    // The food apple carrying the Spotify mark: the worm eats what you gave it,
+    // so onboarding teaches the same "tap to eat" grammar the home morsel uses.
     var body: some View {
-        FoodAppleView(entry: Self.musicEntry, size: 62, ink: ink, paper: paper)
+        MarkedAppleView(size: 62, paper: paper) {
+            SpotifyMark().padding(4)
+        }
     }
 }
 

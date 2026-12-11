@@ -28,6 +28,8 @@ struct WormHomeView: View {
     @AppStorage(NodeProgression.deliveryTestDeadlineKey) private var deliveryTestDeadlineRaw: Double = 0
     // The delivery-time wheel's live selection (defaults to 8:00 pm).
     @State private var pickerHour12 = 8
+    /// How many songs a day, chosen in the first delivery step.
+    @AppStorage(DigCycleCoordinator.songsPerDayKey) private var songsPerDay = 3
     @State private var pickerMinute = 0
     @State private var pickerIsPM = true
     /// Continuous hour24 the picker reports as it scrolls; drives the live sky and
@@ -533,14 +535,19 @@ struct WormHomeView: View {
                             .zIndex(3)
                     }
 
-                    // Step 0 — what he'll do each day, before asking when.
+                    // Step 0 — how many songs a day, before asking when.
                     if deliveryFlow == .intro {
                         deliveryInterstitialCopy(
-                            title: "\(wormDisplayName ?? "your worm") will find you three songs every day.",
-                            body: "you pick when he brings them.",
-                            at: CGPoint(x: W / 2, y: H * 0.30)
+                            title: "how many songs a day should \(wormDisplayName ?? "your worm") find you?",
+                            body: "you'll pick when he brings them next.",
+                            at: CGPoint(x: W / 2, y: H * 0.27)
                         )
                         .zIndex(5)
+
+                        songCountPicker
+                            .position(x: W / 2, y: H * 0.47)
+                            .transition(.opacity)
+                            .zIndex(5)
 
                         filledCTA("ok") {
                             Haptics.impact(.medium)
@@ -1139,6 +1146,31 @@ struct WormHomeView: View {
         .transition(.opacity)
     }
 
+    /// One to five songs a day: five round buttons on the sky, the chosen one filled.
+    private var songCountPicker: some View {
+        let fg = DeliveryTimeBackdrop.foreground(at: pickerLiveTime)
+        let on = DeliveryTimeBackdrop.onForeground(at: pickerLiveTime)
+        return HStack(spacing: 12) {
+            ForEach(1...5, id: \.self) { n in
+                Button {
+                    Haptics.impact(.light)
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { songsPerDay = n }
+                } label: {
+                    Text("\(n)")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(songsPerDay == n ? on : fg)
+                        .frame(width: 52, height: 52)
+                        .background(songsPerDay == n ? fg : fg.opacity(0.12), in: Circle())
+                        .overlay(Circle().stroke(fg.opacity(songsPerDay == n ? 0 : 0.5), lineWidth: 1.5))
+                        .scaleEffect(songsPerDay == n ? 1.08 : 1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(n) song\(n == 1 ? "" : "s") a day")
+                .accessibilityAddTraits(songsPerDay == n ? .isSelected : [])
+            }
+        }
+    }
+
     /// The shared filled pill CTA used in the delivery flow (adaptive fill + label).
     private func filledCTA(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1486,9 +1518,10 @@ struct WormHomeView: View {
     }
 
     /// The one persistent size. Home starts exactly where onboarding finished;
-    /// each claimed meal advances the same durable growth step.
+    /// each claimed meal advances the same durable growth step: every apple, and
+    /// everything they've told him in "+".
     private var earnedSize: Worm.Size {
-        Worm.Size.earned(completedMeals: progression.state.completedEntryIDs.count)
+        Worm.Size.earned(completedMeals: progression.state.completedEntryIDs.count + memory.notes.count)
     }
 
     // MARK: - Morsels (food drifts in for whatever he hasn't eaten yet)
@@ -1634,7 +1667,7 @@ struct WormHomeView: View {
         }
         // A completed timer is not a completed dig. Stay on the digging surface
         // until three real backend recommendations have actually arrived.
-        guard digCycle.recommendations.count >= 3 else {
+        guard digCycle.recommendations.count >= DigCycleCoordinator.readyCount else {
             syncFromBackend()
             return
         }
@@ -2199,7 +2232,7 @@ struct WormHomeView: View {
             await digCycle.forceReveal(input: input)
             await MainActor.run {
                 defer { debugRevealInFlight = false }
-                guard digCycle.recommendations.count >= 3 else {
+                guard digCycle.recommendations.count >= DigCycleCoordinator.readyCount else {
                     withAnimation(.easeInOut(duration: 0.3)) { deliveryFlow = .waiting }
                     return
                 }

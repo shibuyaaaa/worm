@@ -136,3 +136,40 @@ struct FoodAppleView: View {
         }
     }
 }
+
+/// The food apple carrying any mark: a service's logo, an emoji for something
+/// they said. Same apple, belly offset and shadow as `FoodAppleView`, so every
+/// meal reads as the same kind of food.
+struct MarkedAppleView<Mark: View>: View {
+    var size: CGFloat = 62
+    var paper: Color = Color(red: 0.97, green: 0.96, blue: 0.93)
+    @ViewBuilder var mark: () -> Mark
+
+    var body: some View {
+        ZStack {
+            Image("FoodApple")
+                .resizable()
+                .scaledToFit()
+            ZStack {
+                Circle().fill(paper.opacity(0.94))
+                mark()
+            }
+            .frame(width: size * 0.46, height: size * 0.46)
+            .offset(y: size * 0.06)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.18), radius: size * 0.2, y: size * 0.1)
+    }
+}
+
+/// Spotify's icon, the official green file from Spotify's design guidelines
+/// (developer.spotify.com/documentation/design), kept as the vector PDF it
+/// ships as. Never recolor, crop or redraw it.
+struct SpotifyMark: View {
+    var body: some View {
+        Image("SpotifyIcon")
+            .resizable()
+            .scaledToFit()
+            .accessibilityLabel("Spotify")
+    }
+}
